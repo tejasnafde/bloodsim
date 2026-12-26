@@ -35,5 +35,6 @@ Blood is pre-alpha and changes fast. Trust `blood guide <topic>` and the compile
 - Numbers parse with `std.num.parse_u32`, not `std.u32.parse`.
 - Shipping `source: .Blood` dependencies means `package.lock` must be committed: `blood pkg lock`.
 - Apple's Clang can compile wasm32, but Xcode has no `wasm-ld`. Set `BLOOD_WASM_LD` if the script does not find one.
+- `wasm-ld` must not be much older than Clang, or the link fails with `Invalid record`. Blood hands it LLVM bitcode.
 - `Quat.integrate` takes the turn rate in world axes. Ship rates are in the ship's axes, so rotate them first.
 - `Quat.mul_vec3` normalises the quaternion on every call. That is safe but not free.

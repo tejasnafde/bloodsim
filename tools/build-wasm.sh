@@ -7,8 +7,10 @@ blood=${BLOOD:-blood}
 command -v "$blood" >/dev/null 2>&1 || blood="$HOME/.blood/bin/blood"
 
 if [ -z "${BLOOD_WASM_LD:-}" ] && ! command -v wasm-ld >/dev/null 2>&1; then
+  # A linker older than Clang cannot read its output, so on Linux take the one of the same version.
   # A Rust toolchain from rustup has one inside.
-  for ld in /opt/homebrew/opt/lld/bin/wasm-ld /usr/lib/llvm-*/bin/wasm-ld \
+  major=$("${BLOOD_CC:-clang}" -dumpversion | cut -d. -f1)
+  for ld in /opt/homebrew/opt/lld/bin/wasm-ld "/usr/lib/llvm-$major/bin/wasm-ld" \
     "$HOME"/.rustup/toolchains/*/lib/rustlib/*/bin/gcc-ld/wasm-ld; do
     if [ -x "$ld" ]; then BLOOD_WASM_LD=$ld; export BLOOD_WASM_LD; break; fi
   done
