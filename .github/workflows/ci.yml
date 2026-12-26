@@ -58,7 +58,9 @@ jobs:
           'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
 
       - name: Check
-        run: blood check
+        run: |
+          blood pkg fetch
+          blood check
 
       # Unoptimised, then optimised: both must reach the same hash.
       - name: Test

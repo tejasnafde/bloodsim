@@ -5,6 +5,7 @@ Read `README.md` first for the API and the byte layouts.
 ## Commands
 
 ```sh
+blood pkg fetch             # once after cloning, or check fails on package.lock
 blood check                 # types; run it before anything else
 blood lint                  # should print nothing but advice
 blood test                  # unoptimised

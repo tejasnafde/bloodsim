@@ -175,6 +175,7 @@ The test `every target reaches the same hash` pins the SHA-256 of a 600-step mat
 Install Blood 0.0.23 and Clang 16 or later. WebAssembly also needs `wasm-ld` from LLVM's lld; the script finds the copy inside a Rust toolchain if there is one.
 
 ```sh
+blood pkg fetch                   # once, for the math package
 blood check && blood test
 mkdir -p out
 blood build tool.main -o out/tool
