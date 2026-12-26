@@ -1,0 +1,58 @@
+/// `check SEED STEPS [FILE]` prints the SHA-256 of the check match's snapshot.
+/// `scene SHOTS FILE` saves the timing scene. `bench` times a step.
+namespace tool
+
+const USAGE: str = "usage: tool check SEED STEPS [FILE] | tool scene SHOTS FILE | tool bench\n"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() >= 3 && args[0] == "check" {
+        let seed = std.num.parse_u32(args[1])?
+        let steps = std.num.parse_u32(args[2])?
+        let w = bloodsim.World.new(seed)
+        w.run_script(steps)
+        let bytes = snapshot_of(w)
+        if args.len() > 3 { std.sys.Fs.write_atomic(args[3], bytes)? }
+        std.sys.Stdio.write_out("${std.enc.hex_32(std.crypto.sha256(bytes))} ${bytes.len()}\n")?
+        return 0
+    }
+    if args.len() == 3 && args[0] == "scene" {
+        let w = bloodsim.World.timing_scene(7, std.num.parse_u32(args[1])?)
+        std.sys.Fs.write_atomic(args[2], snapshot_of(w))?
+        return 0
+    }
+    if args.len() == 1 && args[0] == "bench" {
+        for shots in [0u32, 300, 512] { std.sys.Stdio.write_out(timing(shots))? }
+        return 0
+    }
+    std.sys.Stdio.write_out(USAGE)?
+    2
+}
+
+fn snapshot_of(w: bloodsim.World) -> Vec<u8> {
+    let out = std.bytes.Bytes.zeroed(bloodsim.SNAPSHOT_MAX).into_vec()
+    let n = w.snapshot(mut out)
+    out.truncate(n)
+    out
+}
+
+/// Median, 99th percentile and worst of 20,000 steps, each timed alone.
+fn timing(shots: u32) -> str {
+    let w = bloodsim.World.timing_scene(7, shots)
+    let times: Vec<u64> = Vec.with_capacity(20000)
+    for i in 0u64..21000 {
+        for seat in 0u64..bloodsim.SEATS {
+            let cmd = bloodsim.script_input(w.tick, seat.to_u32())
+            // No guns, or the number of shots would not stay put.
+            cmd.buttons = cmd.buttons & (bloodsim.BOOST | bloodsim.BRAKE)
+            let _ = w.set_input(seat, cmd)
+        }
+        let start = std.perf.now_ns()
+        w.step()
+        let took = std.perf.now_ns() - start
+        // The first thousand warm the caches up.
+        if i >= 1000 { times.push(took) }
+    }
+    times.sort()
+    "native, 10 ships and ${w.shot_count} shots: median ${times[10000]} ns, p99 ${times[19800]} ns, worst ${times[19999]} ns\n"
+}

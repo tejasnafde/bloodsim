@@ -1,0 +1,8 @@
+/// Command line: the check match, a scene for benchmarks, and the native timing.
+Package {
+    name: "tool"
+    version: "0.1.0"
+    entry: "tool.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "bloodsim" }]
+}
