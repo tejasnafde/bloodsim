@@ -1,0 +1,60 @@
+/// The flat export surface. The caller owns all memory: ask `bs_world_size` for the size of a
+/// world, allocate that many bytes aligned to 8, call `bs_reset`, and pass the pointer from then on.
+/// Buffers are a pointer and a length. A null pointer traps.
+namespace bloodsim_c
+
+/// Version of this function list and of the struct layout behind the pointer.
+@export("bs_abi_version")
+pub fn bs_abi_version() -> u32 { 1 }
+
+/// Bytes in a world.
+@export("bs_world_size")
+pub fn bs_world_size() -> u32 { std.mem.size_of<bloodsim.World>().to_u32() }
+
+/// Bytes that always hold an exact snapshot.
+@export("bs_snapshot_max")
+pub fn bs_snapshot_max() -> u32 { bloodsim.SNAPSHOT_MAX.to_u32() }
+
+/// Bytes that always hold a network frame.
+@export("bs_net_max")
+pub fn bs_net_max() -> u32 { bloodsim.NET_MAX.to_u32() }
+
+/// Fills a world for a new match. Call it before anything else touches the memory.
+@export("bs_reset")
+pub fn bs_reset(mut world: bloodsim.World, seed: u32) { world.reset(seed) }
+
+/// Sets a seat's class and puts it back at its start. Returns 1, or 0 for a bad seat or class.
+@export("bs_set_class")
+pub fn bs_set_class(mut world: bloodsim.World, seat: u32, class: u32) -> u32 {
+    if world.set_class(seat.to_u64(), class) { 1 } else { 0 }
+}
+
+/// Sets the input a seat flies on until the next call. Returns 1, or 0 for a bad seat.
+@export("bs_set_input")
+pub fn bs_set_input(mut world: bloodsim.World, seat: u32, pitch: f32, yaw: f32, roll: f32, throttle: f32, buttons: u32) -> u32 {
+    if world.set_input(seat.to_u64(), bloodsim.Input { pitch, yaw, roll, throttle, buttons }) { 1 } else { 0 }
+}
+
+/// Advances the match by 1/60 s.
+@export("bs_step")
+pub fn bs_step(mut world: bloodsim.World) { world.step() }
+
+/// Writes an exact snapshot. Returns the bytes written, or 0 if the buffer is too small.
+@export("bs_snapshot")
+pub fn bs_snapshot(world: bloodsim.World, mut out: [u8]) -> u32 { world.snapshot(mut out).to_u32() }
+
+/// Loads an exact snapshot. Returns 1, or 0 for bad bytes, and then the world is unchanged.
+@export("bs_restore")
+pub fn bs_restore(mut world: bloodsim.World, data: [u8]) -> u32 {
+    try { world.restore(data)?; 1 } catch { std.Malformed { .. } => 0 }
+}
+
+/// Writes a network frame. Returns the bytes written, or 0 if the buffer is too small.
+@export("bs_net_encode")
+pub fn bs_net_encode(world: bloodsim.World, mut out: [u8]) -> u32 { world.net_encode(mut out).to_u32() }
+
+/// Applies a network frame. Returns 1, or 0 for bad bytes, and then the world is unchanged.
+@export("bs_net_decode")
+pub fn bs_net_decode(mut world: bloodsim.World, data: [u8]) -> u32 {
+    try { world.net_decode(data)?; 1 } catch { std.Malformed { .. } => 0 }
+}
