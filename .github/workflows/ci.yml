@@ -1,0 +1,89 @@
+# Tests on every system, and compares the WebAssembly build with the native one.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.23
+  # Digests of that release's installer scripts and Windows archive.
+  # install.sh checks the archive it downloads against the release's own list.
+  BLOOD_SH_SHA256: efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3
+  BLOOD_PS1_SHA256: 68054b2c7d02595580bd62ad697130fba586b082cade2b52a941c9aac8bab69a
+  BLOOD_ARCHIVE_SHA256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          echo "$BLOOD_SH_SHA256  $RUNNER_TEMP/install.sh" | shasum -a 256 -c -
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $script = "$env:RUNNER_TEMP\install.ps1"
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
+          if ((Get-FileHash $script).Hash -ne $env:BLOOD_PS1_SHA256) { throw 'The Blood installer changed' }
+          & $script -Version $env:BLOOD_VERSION -ExpectedSha256 $env:BLOOD_ARCHIVE_SHA256 -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+
+      - name: Check
+        run: blood check
+
+      # Unoptimised, then optimised: both must reach the same hash.
+      - name: Test
+        run: |
+          blood test
+          blood test --release
+
+      - name: Build the native tool
+        run: |
+          mkdir -p out
+          blood build tool.main -o "out/tool${{ runner.os == 'Windows' && '.exe' || '' }}"
+          out/tool scene 300 out/scene.bin
+          out/tool bench
+
+      # The macOS image has no wasm-ld. The hash test above ties it to the other two.
+      - name: Build the WebAssembly module and compare it with native
+        if: runner.os != 'macOS'
+        run: |
+          tools/build-wasm.sh
+          node js/check.mjs
+          node js/bench.mjs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: bloodsim-wasm
+          path: out/bloodsim.wasm
+          retention-days: 14
