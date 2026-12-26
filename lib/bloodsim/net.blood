@@ -1,0 +1,205 @@
+/// The network codec: what other players need to see, rounded to fit in few bytes.
+///
+/// It is lossy. A host that hands the match over must send an exact snapshot instead.
+namespace bloodsim
+
+/// First byte of a network frame.
+pub const NET_MAGIC: u8 = 0xb5
+/// Second byte of a network frame: the layout version.
+pub const NET_VERSION: u8 = 1
+/// Bytes before the first ship.
+pub const NET_HEADER: u64 = 8
+/// Bytes for each ship.
+pub const NET_SHIP: u64 = 28
+/// Bytes for each shot.
+pub const NET_SHOT: u64 = 19
+/// Bytes that always hold a frame.
+pub const NET_MAX: u64 = 10016
+
+/// Positions further than this from the origin on any axis are sent as this.
+pub const NET_POSITION_LIMIT: f32 = 32767.0
+/// Speeds above this on any axis are sent as this.
+pub const NET_SPEED_LIMIT: f32 = 2047.0
+
+// Steps per metre and per metre per second. Both are powers of two, so scaling is exact.
+priv const POSITION_SCALE: f32 = 256.0
+priv const SPEED_SCALE: f32 = 16.0
+// The three smaller parts of a unit quaternion never pass 1 / sqrt(2).
+priv const PART_MAX: f32 = 0.70710677
+
+/// Bytes that `World.net_encode` writes for this world.
+pub fn World.net_size(w: World) -> u64 { NET_HEADER + SEATS * NET_SHIP + w.shot_count.to_u64() * NET_SHOT }
+
+/// Writes a frame to `out` and returns the bytes written, or 0 if `out` is too small.
+pub fn World.net_encode(w: World, mut out: [u8]) -> u64 {
+    let size = w.net_size()
+    if out.len() < size { return 0 }
+    let at: u64 = 0
+    put_bits(mut out, mut at, NET_MAGIC.to_u32(), 1)
+    put_bits(mut out, mut at, NET_VERSION.to_u32(), 1)
+    put_bits(mut out, mut at, w.tick, 4)
+    put_bits(mut out, mut at, w.shot_count, 2)
+    for seat in 0u64..SEATS {
+        let s = w.ships[seat]
+        let class = class_of(s.class)
+        put_bits(mut out, mut at, s.alive | (s.boosting << 1) | (s.overheated << 2) | (s.class << 3), 1)
+        put_position(mut out, mut at, s.pos)
+        put_bits(mut out, mut at, pack_quat(s.rot), 4)
+        put_speed(mut out, mut at, s.vel)
+        for share in [s.throttle, s.energy, s.shield / class.shield, s.hull / class.hull, s.heat] {
+            put_bits(mut out, mut at, nearest(clamp(share, 0.0, 1.0) * 255.0).to_u32(), 1)
+        }
+        // Two steps to a unit, rounded up, so that a waiting ship never shows 0.
+        put_bits(mut out, mut at, at_most((at_most(s.respawn, 510) + 1) / 2, 255), 1)
+        put_bits(mut out, mut at, at_most(s.kills, 255), 1)
+        put_bits(mut out, mut at, at_most(s.deaths, 255), 1)
+    }
+    for i in 0u64..w.shot_count.to_u64() {
+        let s = w.shots[i]
+        put_bits(mut out, mut at, s.id & 0xffff, 2)
+        put_bits(mut out, mut at, s.owner, 1)
+        put_bits(mut out, mut at, at_most(s.life, 255), 1)
+        put_position(mut out, mut at, s.pos)
+        put_speed(mut out, mut at, s.vel)
+    }
+    at
+}
+
+/// Applies a frame. Fields that a frame does not carry (turn rates, cooldowns, inputs, the random
+/// generator) keep their values. Bytes from a peer are safe to pass: a bad frame fails, and then
+/// the world is unchanged.
+pub fn World.net_decode(mut w: World, data: [u8]) fails { std.Malformed } {
+    if data.len() < NET_HEADER || data[0] != NET_MAGIC || data[1] != NET_VERSION { fail std.Malformed { at: 0 } }
+    let at: u64 = 2
+    let tick = get_bits(data, mut at, 4)
+    let count = get_bits(data, mut at, 2)
+    if count.to_u64() > MAX_SHOTS || data.len() != NET_HEADER + SEATS * NET_SHIP + count.to_u64() * NET_SHOT { fail std.Malformed { at: 6 } }
+    // The only values that a byte can hold and a world cannot: a fourth class, stray flags, a bad owner.
+    for seat in 0u64..SEATS {
+        let flags = data[NET_HEADER + seat * NET_SHIP].to_u32()
+        if (flags >> 3) > BOMBER { fail std.Malformed { at: NET_HEADER + seat * NET_SHIP } }
+    }
+    for i in 0u64..count.to_u64() {
+        let owner = NET_HEADER + SEATS * NET_SHIP + i * NET_SHOT + 2
+        if data[owner].to_u64() >= SEATS { fail std.Malformed { at: owner } }
+    }
+
+    w.tick = tick
+    w.shot_count = count
+    for seat in 0u64..SEATS {
+        let flags = get_bits(data, mut at, 1)
+        let s = w.ships[seat]
+        s.alive = flags & 1
+        s.boosting = (flags >> 1) & 1
+        s.overheated = (flags >> 2) & 1
+        s.class = flags >> 3
+        let class = class_of(s.class)
+        s.pos = get_position(data, mut at)
+        s.rot = unpack_quat(get_bits(data, mut at, 4))
+        s.vel = get_speed(data, mut at)
+        s.throttle = get_bits(data, mut at, 1).to_f32() / 255.0
+        s.energy = get_bits(data, mut at, 1).to_f32() / 255.0
+        s.shield = get_bits(data, mut at, 1).to_f32() / 255.0 * class.shield
+        s.hull = get_bits(data, mut at, 1).to_f32() / 255.0 * class.hull
+        s.heat = get_bits(data, mut at, 1).to_f32() / 255.0
+        s.respawn = get_bits(data, mut at, 1) * 2
+        s.kills = get_bits(data, mut at, 1)
+        s.deaths = get_bits(data, mut at, 1)
+        w.ships[seat] = s
+    }
+    for i in 0u64..count.to_u64() {
+        let s = Shot {}
+        s.id = get_bits(data, mut at, 2)
+        s.owner = get_bits(data, mut at, 1)
+        s.life = get_bits(data, mut at, 1)
+        s.pos = get_position(data, mut at)
+        s.vel = get_speed(data, mut at)
+        w.shots[i] = s
+    }
+}
+
+/// Packs a unit quaternion into 32 bits: the index of its largest part in the top two bits, then
+/// the other three parts in order, ten bits each.
+pub fn pack_quat(q: math.Quat) -> u32 {
+    let parts = [q.x, q.y, q.z, q.w]
+    let big: u64 = 0
+    for i in 1u64..4 { if std.f32.abs(parts[i]) > std.f32.abs(parts[big]) { big = i } }
+    // q and -q are the same turn. Flip it so that the dropped part is positive.
+    let sign: f32 = if parts[big] < 0.0 { -1.0 } else { 1.0 }
+    let bits = big.to_u32()
+    for i in 0u64..4 {
+        if i != big {
+            let share = clamp(parts[i] * sign / PART_MAX, -1.0, 1.0)
+            bits = (bits << 10) | nearest((share + 1.0) * 511.5).to_u32()
+        }
+    }
+    bits
+}
+
+/// The unit quaternion that `pack_quat` packed, to within 0.005 radians.
+pub fn unpack_quat(bits: u32) -> math.Quat {
+    let big = (bits >> 30).to_u64()
+    let parts: [f32; 4] = [0.0; 4]
+    let sum: f32 = 0.0
+    let shift: u32 = 20
+    for i in 0u64..4 {
+        if i != big {
+            let part = (((bits >> shift) & 1023).to_f32() / 511.5 - 1.0) * PART_MAX
+            parts[i] = part
+            sum = sum + part * part
+            if shift > 0 { shift = shift - 10 }
+        }
+    }
+    parts[big] = std.f32.sqrt(clamp(1.0 - sum, 0.0, 1.0))
+    math.Quat.from_xyzw(parts[0], parts[1], parts[2], parts[3]).normalize_or_identity()
+}
+
+priv fn at_most(n: u32, max: u32) -> u32 { if n > max { max } else { n } }
+
+/// The nearest whole number, with halves rounded up.
+priv fn nearest(x: f32) -> f32 { std.f32.floor(x + 0.5) }
+
+/// Writes the low `bytes` bytes of `x`, lowest first.
+priv fn put_bits(mut out: [u8], mut at: u64, x: u32, bytes: u64) {
+    let rest = x
+    for _ in 0u64..bytes {
+        out[at] = (rest & 255).to_u8()
+        rest = rest >> 8
+        at = at + 1
+    }
+}
+
+priv fn get_bits(data: [u8], mut at: u64, bytes: u64) -> u32 {
+    let x: u32 = 0
+    for i in 0u64..bytes { x = x | (data[at + i].to_u32() << (i * 8).to_u32()) }
+    at = at + bytes
+    x
+}
+
+priv fn put_position(mut out: [u8], mut at: u64, v: math.Vec3) {
+    for x in [v.x, v.y, v.z] {
+        let n = nearest(clamp(x, -NET_POSITION_LIMIT, NET_POSITION_LIMIT) * POSITION_SCALE).to_i32()
+        put_bits(mut out, mut at, (n + 0x80_0000).to_u32(), 3)
+    }
+}
+
+priv fn get_position(data: [u8], mut at: u64) -> math.Vec3 {
+    let x = get_bits(data, mut at, 3).to_i32() - 0x80_0000
+    let y = get_bits(data, mut at, 3).to_i32() - 0x80_0000
+    let z = get_bits(data, mut at, 3).to_i32() - 0x80_0000
+    math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()).scale(1.0 / POSITION_SCALE)
+}
+
+priv fn put_speed(mut out: [u8], mut at: u64, v: math.Vec3) {
+    for x in [v.x, v.y, v.z] {
+        let n = nearest(clamp(x, -NET_SPEED_LIMIT, NET_SPEED_LIMIT) * SPEED_SCALE).to_i32()
+        put_bits(mut out, mut at, (n + 0x8000).to_u32(), 2)
+    }
+}
+
+priv fn get_speed(data: [u8], mut at: u64) -> math.Vec3 {
+    let x = get_bits(data, mut at, 2).to_i32() - 0x8000
+    let y = get_bits(data, mut at, 2).to_i32() - 0x8000
+    let z = get_bits(data, mut at, 2).to_i32() - 0x8000
+    math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()).scale(1.0 / SPEED_SCALE)
+}

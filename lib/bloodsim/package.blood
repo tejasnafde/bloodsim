@@ -1,0 +1,7 @@
+/// The simulation core, the exact snapshot format and the network codec. No clock, no files, no C.
+Package {
+    name: "bloodsim"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "math", source: .Blood }]
+}

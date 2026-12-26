@@ -1,0 +1,98 @@
+/// How one ship flies: turning, throttle, boost, brake, dodge roll, and what recovers with time.
+namespace bloodsim
+
+/// Steps a dodge roll lasts.
+pub const EVADE_TICKS: u32 = 24
+/// Steps from the start of one dodge roll until the next can start.
+pub const EVADE_WAIT: u32 = 150
+/// Steps without damage before the shield refills.
+pub const SHIELD_WAIT: u32 = 180
+
+// Sideways speed of a dodge roll, metres per second.
+priv const EVADE_SPEED: f32 = 150.0
+// One full turn in EVADE_TICKS steps, radians per second.
+priv const EVADE_SPIN: f32 = 15.707964
+priv const BOOST_DRAIN: f32 = 0.4
+priv const BOOST_REFILL: f32 = 0.15
+// Boost needs this much energy to start, so an empty tank does not stutter.
+priv const BOOST_START: f32 = 0.1
+priv const SHIELD_REFILL: f32 = 14.0
+priv const HEAT_LOSS: f32 = 0.25
+// Guns that overheated come back at this heat.
+priv const HEAT_READY: f32 = 0.3
+
+/// How well a ship turns at a throttle, 0 to 1. Best at half throttle, 0.45 at both ends.
+pub fn turn_factor(throttle: f32) -> f32 {
+    let off = throttle * 2.0 - 1.0
+    1.0 - 0.55 * off * off
+}
+
+/// Which way the ship points.
+pub fn Ship.forward(s: Ship) -> math.Vec3 { s.rot.mul_vec3(math.Vec3.NEG_Z) }
+
+/// Moves one living ship by one step.
+priv fn fly(mut s: Ship) {
+    let class = class_of(s.class)
+    let braking = (s.buttons & BRAKE) != 0
+
+    // Boost wins over brake only when the brake is not held.
+    let needed: f32 = if s.boosting == 1 { 0.0 } else { BOOST_START }
+    let boosting = (s.buttons & BOOST) != 0 && !braking && s.energy > needed
+    s.boosting = if boosting { 1 } else { 0 }
+    s.energy = clamp(s.energy + (if boosting { -BOOST_DRAIN } else { BOOST_REFILL }) * DT, 0.0, 1.0)
+
+    s.throttle = s.throttle + clamp(s.throttle_in - s.throttle, -1.5 * DT, 1.5 * DT)
+
+    // Dodge roll. Pressing both directions does nothing.
+    let left = (s.buttons & EVADE_LEFT) != 0
+    let right = (s.buttons & EVADE_RIGHT) != 0
+    if left != right && s.evade_held == 0 && s.evade_wait == 0 {
+        s.evade_left = EVADE_TICKS
+        s.evade_wait = EVADE_WAIT
+        s.evade_right = if right { 1 } else { 0 }
+    } else {
+        s.evade_wait = tick_down(s.evade_wait)
+    }
+    s.evade_held = if left || right { 1 } else { 0 }
+
+    // Turn rates ease towards what the pilot asks for.
+    let grip = class.turn * turn_factor(s.throttle) * (if boosting { 0.6 } else if braking { 1.35 } else { 1.0 })
+    let want = math.Vec3.new(s.pitch_in * grip, -s.yaw_in * grip * 0.7, -s.roll_in * class.turn * 1.6)
+    s.rate = s.rate.add(want.sub(s.rate).scale(0.12))
+
+    let dodging = s.evade_left > 0
+    let side: f32 = if s.evade_right == 1 { 1.0 } else { -1.0 }
+    let spin = if dodging { math.Vec3.new(s.rate.x, s.rate.y, -side * EVADE_SPIN) } else { s.rate }
+    // The dash goes along the wings as they were before the roll, or it would curl into a circle.
+    let level = s.rot
+    s.rot = s.rot.integrate(s.rot.mul_vec3(spin), DT)
+
+    // Forward speed chases its target. Sideways drift left over from turning fades.
+    let cruise = class.min_speed + (class.max_speed - class.min_speed) * s.throttle
+    let target = if boosting { class.boost_speed } else if braking { class.min_speed * 0.6 } else { cruise }
+    let push = class.accel * (if boosting || braking { 2.0 } else { 1.0 }) * DT
+    let nose = s.forward()
+    let along = s.vel.dot(nose)
+    let drift = s.vel.sub(nose.scale(along))
+    let speed = clamp(along + clamp(target - along, -push, push), class.min_speed * 0.6, class.boost_speed)
+    s.vel = nose.scale(speed).add(drift.scale(0.9))
+    s.pos = s.pos.add(s.vel.scale(DT))
+
+    if dodging {
+        // Undo the spin so far to find the wings the roll started from.
+        let turned = (EVADE_TICKS - s.evade_left).to_f32() * EVADE_SPIN * DT * side
+        let wing = level.mul(math.Quat.from_rotation_z(turned)).mul_vec3(math.Vec3.X)
+        s.pos = s.pos.add(wing.scale(side * EVADE_SPEED * DT))
+        s.evade_left = s.evade_left - 1
+    }
+
+    if s.shield_wait > 0 {
+        s.shield_wait = s.shield_wait - 1
+    } else {
+        s.shield = clamp(s.shield + SHIELD_REFILL * DT, 0.0, class.shield)
+    }
+
+    s.fire_wait = tick_down(s.fire_wait)
+    s.heat = clamp(s.heat - HEAT_LOSS * DT, 0.0, 1.0)
+    if s.overheated == 1 && s.heat <= HEAT_READY { s.overheated = 0 }
+}

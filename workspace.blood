@@ -1,0 +1,5 @@
+/// bloodsim: the simulation library, its C-style exports, and a command line tool.
+Workspace {
+    toolchain: "0.0.23"
+    members: ["lib/*", "apps/*"]
+}

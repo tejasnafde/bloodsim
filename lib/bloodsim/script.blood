@@ -1,0 +1,57 @@
+/// A fixed flight plan for checks: the same inputs on every target, made from whole numbers only.
+namespace bloodsim
+
+/// What a seat does at a tick of the check match. `js/script.mjs` holds the same function, so a
+/// WebAssembly run can be compared with a native one.
+@overflow(wrap)
+pub fn script_input(tick: u32, seat: u32) -> Input {
+    // Hold each choice for 20 steps, a third of a second.
+    let h = (tick / 20) * 0x9e3779b1u32 + seat * 0x85ebca6bu32 + 1
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du32
+    h = (h ^ (h >> 12)) * 0x297a2d39u32
+    h = h ^ (h >> 15)
+    let buttons: u32 = 0
+    if ((h >> 12) & 3) == 0 { buttons = buttons | BOOST }
+    if ((h >> 14) & 7) == 0 { buttons = buttons | BRAKE }
+    if ((h >> 17) & 3) != 0 { buttons = buttons | FIRE }
+    if ((h >> 19) & 7) == 1 { buttons = buttons | EVADE_LEFT }
+    if ((h >> 19) & 7) == 2 { buttons = buttons | EVADE_RIGHT }
+    // The two lines meet nearly head on first, so that the match has hits, rams and deaths in it.
+    let opening = tick < 240
+    if opening { buttons = buttons & (BOOST | BRAKE | FIRE) }
+    let soft: f32 = if opening { 4096.0 } else { 16.0 }
+    // Eighths are exact in f32 and in a JavaScript number.
+    Input {
+        pitch: ((h & 7).to_f32() - 3.5) / soft
+        yaw: (((h >> 3) & 7).to_f32() - 3.5) / soft
+        roll: (((h >> 6) & 7).to_f32() - 3.5) / 4.0
+        throttle: ((h >> 9) & 7).to_f32() / 8.0
+        buttons
+    }
+}
+
+/// Runs the check match for `steps` steps from where the world is.
+pub fn World.run_script(mut w: World, steps: u32) {
+    for _ in 0u32..steps {
+        for seat in 0u64..SEATS { let _ = w.set_input(seat, script_input(w.tick, seat.to_u32())) }
+        w.step()
+    }
+}
+
+/// A world for timing: ten ships and `shots` shots that never hit and outlive any benchmark.
+pub fn World.timing_scene(seed: u32, shots: u32) -> World {
+    let w = World.new(seed)
+    for i in 0u64..std.num.min(shots.to_u64(), MAX_SHOTS) {
+        // Far above the ships and climbing, so every shot is tested against every enemy forever.
+        w.shots[i] = Shot {
+            pos: math.Vec3.new((i % 20).to_f32() * 40.0, 20000.0, (i / 20).to_f32() * 40.0)
+            vel: math.Vec3.new(0.0, SHOT_SPEED, 0.0)
+            id: i.to_u32()
+            owner: (i % SEATS).to_u32()
+            life: 65535
+        }
+        w.shot_count = i.to_u32() + 1
+    }
+    w.next_shot = w.shot_count
+    w
+}

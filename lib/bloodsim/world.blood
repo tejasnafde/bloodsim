@@ -1,0 +1,304 @@
+/// A deterministic fixed-step space flight simulation: ten ships, their laser shots, and nothing
+/// that reads a clock.
+///
+/// Conventions: right-handed, Y up, a ship's forward is -Z. Metres, seconds, radians. One step is
+/// 1/60 s. The whole state is one flat `World` value, so a host in another language can own the
+/// memory and read ship state straight out of it.
+namespace bloodsim
+
+/// Seats in a match. Seats 0 to 4 are team 0, seats 5 to 9 are team 1.
+pub const SEATS: u64 = 10
+/// Ships on each team.
+pub const TEAM_SEATS: u64 = 5
+/// Most laser shots alive at once. A gun that fires into a full world does nothing.
+pub const MAX_SHOTS: u64 = 512
+/// Steps per simulated second.
+pub const TICK_RATE: u32 = 60
+/// Seconds in one step.
+pub const DT: f32 = 0.016666668
+
+/// `Input.buttons` bit: spend energy to go faster.
+pub const BOOST: u32 = 1
+/// `Input.buttons` bit: slow down and turn tighter.
+pub const BRAKE: u32 = 2
+/// `Input.buttons` bit: fire the lasers while held.
+pub const FIRE: u32 = 4
+/// `Input.buttons` bit: dodge roll to the left. Acts once per press.
+pub const EVADE_LEFT: u32 = 8
+/// `Input.buttons` bit: dodge roll to the right. Acts once per press.
+pub const EVADE_RIGHT: u32 = 16
+/// Every button bit together.
+pub const ALL_BUTTONS: u32 = 31
+
+/// Steps between a ship's death and its return at its start position.
+pub const RESPAWN_TICKS: u32 = 300
+
+/// `Ship.class` value: fast and fragile.
+pub const INTERCEPTOR: u32 = 0
+/// `Ship.class` value: balanced. The default.
+pub const FIGHTER: u32 = 1
+/// `Ship.class` value: slow and tough.
+pub const BOMBER: u32 = 2
+
+/// One pilot's intent. It stays in force until the seat gets another one.
+@derive(Copy)
+pub struct Input {
+    /// -1 to 1, positive is nose up.
+    pub pitch: f32 = 0.0
+    /// -1 to 1, positive is nose right.
+    pub yaw: f32 = 0.0
+    /// -1 to 1, positive rolls clockwise as seen from behind.
+    pub roll: f32 = 0.0
+    /// 0 to 1, the throttle to move towards.
+    pub throttle: f32 = 0.5
+    /// `BOOST`, `BRAKE`, `FIRE`, `EVADE_LEFT` and `EVADE_RIGHT`, or-ed together.
+    pub buttons: u32 = 0
+}
+
+/// One ship: 37 four-byte fields with no padding. README.md lists the offsets.
+@repr(C)
+@derive(Copy)
+pub struct Ship {
+    /// Position in metres.
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Orientation, a unit quaternion.
+    pub rot: math.Quat = math.Quat.IDENTITY
+    /// Velocity in metres per second, without the sideways dash of a dodge roll.
+    pub vel: math.Vec3 = math.Vec3.ZERO
+    /// Turn rates in the ship's own axes, radians per second: right, up, back.
+    pub rate: math.Vec3 = math.Vec3.ZERO
+    /// 0 to 1. Follows the pilot's throttle at a limited speed.
+    pub throttle: f32 = 0.5
+    /// 0 to 1 boost energy.
+    pub energy: f32 = 1.0
+    /// Shield points left.
+    pub shield: f32 = 0.0
+    /// Hull points left.
+    pub hull: f32 = 0.0
+    /// 0 to 1 gun heat.
+    pub heat: f32 = 0.0
+    /// `INTERCEPTOR`, `FIGHTER` or `BOMBER`.
+    pub class: u32 = 1
+    /// 1 while flying, 0 while waiting to come back.
+    pub alive: u32 = 1
+    /// 1 while boosting.
+    pub boosting: u32 = 0
+    /// 1 while the guns are locked out by heat.
+    pub overheated: u32 = 0
+    /// Steps until the shield starts to refill.
+    pub shield_wait: u32 = 0
+    /// Steps until the guns can fire again.
+    pub fire_wait: u32 = 0
+    /// Steps left in the current dodge roll.
+    pub evade_left: u32 = 0
+    /// Steps until another dodge roll can start.
+    pub evade_wait: u32 = 0
+    /// Direction of the current dodge roll: 0 left, 1 right.
+    pub evade_right: u32 = 0
+    /// 1 while a dodge button has been held since the last step.
+    pub evade_held: u32 = 0
+    /// Which wing gun fires next: 0 left, 1 right.
+    pub gun: u32 = 0
+    /// Steps until a dead ship returns.
+    pub respawn: u32 = 0
+    /// Enemy ships destroyed.
+    pub kills: u32 = 0
+    /// Times destroyed.
+    pub deaths: u32 = 0
+    /// The pilot input in force.
+    pub pitch_in: f32 = 0.0
+    /// The pilot input in force.
+    pub yaw_in: f32 = 0.0
+    /// The pilot input in force.
+    pub roll_in: f32 = 0.0
+    /// The pilot input in force.
+    pub throttle_in: f32 = 0.5
+    /// The pilot input in force.
+    pub buttons: u32 = 0
+}
+
+/// One laser shot: nine four-byte fields with no padding.
+@repr(C)
+@derive(Copy)
+pub struct Shot {
+    /// Position in metres.
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Velocity in metres per second.
+    pub vel: math.Vec3 = math.Vec3.ZERO
+    /// Rises by one with every shot fired in the match.
+    pub id: u32 = 0
+    /// Seat that fired it.
+    pub owner: u32 = 0
+    /// Steps left before it fades.
+    pub life: u32 = 0
+}
+
+/// Everything the simulation knows, in 19,936 bytes with no pointers. `.clone()` copies the match.
+@repr(C)
+pub struct World {
+    /// State of the random generator.
+    pub rng: u64 = 0
+    /// Steps taken since the start.
+    pub tick: u32 = 0
+    /// The id the next shot gets.
+    pub next_shot: u32 = 0
+    /// How many entries of `shots` are alive. They come first.
+    pub shot_count: u32 = 0
+    /// Always 0. It keeps the layout the same on every target.
+    pub reserved: u32 = 0
+    /// One ship for each seat.
+    pub ships: [Ship; 10]
+    /// Live shots, then unused entries.
+    pub shots: [Shot; 512]
+}
+
+/// What sets one ship class apart.
+@derive(Copy)
+pub struct Class {
+    /// Forward speed at zero throttle.
+    pub min_speed: f32
+    /// Forward speed at full throttle.
+    pub max_speed: f32
+    /// Forward speed while boosting.
+    pub boost_speed: f32
+    /// Speed gained or lost per second.
+    pub accel: f32
+    /// Best pitch rate, radians per second. Yaw and roll scale from it.
+    pub turn: f32
+    /// Full hull.
+    pub hull: f32
+    /// Full shield.
+    pub shield: f32
+    /// Damage of one shot.
+    pub damage: f32
+    /// Radius of the collision sphere.
+    pub radius: f32
+}
+
+/// The numbers for a class. An unknown class flies as a fighter.
+pub fn class_of(class: u32) -> Class {
+    if class == INTERCEPTOR {
+        return Class { min_speed: 60.0, max_speed: 190.0, boost_speed: 310.0, accel: 130.0, turn: 2.1, hull: 70.0, shield: 60.0, damage: 9.0, radius: 7.0 }
+    }
+    if class == BOMBER {
+        return Class { min_speed: 40.0, max_speed: 125.0, boost_speed: 200.0, accel: 70.0, turn: 1.2, hull: 190.0, shield: 130.0, damage: 13.0, radius: 13.0 }
+    }
+    Class { min_speed: 50.0, max_speed: 160.0, boost_speed: 260.0, accel: 100.0, turn: 1.7, hull: 110.0, shield: 90.0, damage: 11.0, radius: 9.0 }
+}
+
+/// Team of a seat: 0 or 1.
+pub fn team_of(seat: u64) -> u32 { if seat < TEAM_SEATS { 0 } else { 1 } }
+
+/// An empty world at tick 0. Same as `World.reset` on fresh memory.
+pub fn World.new(seed: u32) -> World {
+    let w = World { ships: [Ship {}; 10], shots: [Shot {}; 512] }
+    w.reset(seed)
+    w
+}
+
+/// Starts a match: ten fighters in two lines that face each other, no shots, tick 0.
+pub fn World.reset(mut w: World, seed: u32) {
+    w.rng = seed.to_u64()
+    w.tick = 0
+    w.next_shot = 0
+    w.shot_count = 0
+    w.reserved = 0
+    for i in 0u64..MAX_SHOTS { w.shots[i] = Shot {} }
+    for seat in 0u64..SEATS {
+        w.ships[seat] = Ship {}
+        w.place(seat)
+    }
+}
+
+/// Changes a seat's class and puts it back at its start with full hull. Kills, deaths and the
+/// pilot input stay. Returns false and changes nothing for a bad seat or class.
+pub fn World.set_class(mut w: World, seat: u64, class: u32) -> bool {
+    if seat >= SEATS || class > BOMBER { return false }
+    w.ships[seat].class = class
+    w.place(seat)
+    true
+}
+
+/// Sets the input a seat flies on from the next step. Values out of range are clamped, NaN counts
+/// as 0 and unknown buttons are dropped. Returns false for a bad seat.
+pub fn World.set_input(mut w: World, seat: u64, cmd: Input) -> bool {
+    if seat >= SEATS { return false }
+    w.ships[seat].pitch_in = clamp(cmd.pitch, -1.0, 1.0)
+    w.ships[seat].yaw_in = clamp(cmd.yaw, -1.0, 1.0)
+    w.ships[seat].roll_in = clamp(cmd.roll, -1.0, 1.0)
+    w.ships[seat].throttle_in = clamp(cmd.throttle, 0.0, 1.0)
+    w.ships[seat].buttons = cmd.buttons & ALL_BUTTONS
+    true
+}
+
+/// Advances the match by one step of 1/60 s. Never allocates.
+pub fn World.step(mut w: World) {
+    // Shots are tested against each ship's own movement in this step, so remember where it began.
+    let before: [math.Vec3; 10] = [math.Vec3.ZERO; 10]
+    for seat in 0u64..SEATS {
+        before[seat] = w.ships[seat].pos
+        if w.ships[seat].alive == 1 {
+            fly(mut w.ships[seat])
+            fire(mut w, seat)
+        } else if w.ships[seat].respawn > 1 {
+            w.ships[seat].respawn = w.ships[seat].respawn - 1
+        } else {
+            w.place(seat)
+            before[seat] = w.ships[seat].pos
+        }
+    }
+    collide_ships(mut w)
+    move_shots(mut w, before)
+    w.tick = w.tick + 1
+}
+
+/// Puts a ship at its start with full hull, keeping its class, score and input.
+priv fn World.place(mut w: World, seat: u64) {
+    let old = w.ships[seat]
+    let class = class_of(old.class)
+    let first = team_of(seat) == 0
+    let slot = (seat % TEAM_SEATS).to_f32() - 2.0
+    // A little height difference, so two lines do not meet head on in one plane.
+    let height = random(mut w) * 12.0
+    let speed = class.min_speed + (class.max_speed - class.min_speed) * 0.5
+    w.ships[seat] = Ship {
+        pos: math.Vec3.new(slot * 90.0, height, if first { 450.0 } else { -450.0 })
+        rot: if first { math.Quat.IDENTITY } else { math.Quat.from_xyzw(0.0, 1.0, 0.0, 0.0) }
+        vel: math.Vec3.new(0.0, 0.0, if first { -speed } else { speed })
+        hull: class.hull
+        shield: class.shield
+        class: old.class
+        // A held dodge button must be let go first.
+        evade_held: old.evade_held
+        kills: old.kills
+        deaths: old.deaths
+        pitch_in: old.pitch_in
+        yaw_in: old.yaw_in
+        roll_in: old.roll_in
+        throttle_in: old.throttle_in
+        buttons: old.buttons
+    }
+}
+
+/// The next random number, -1 to 1. SplitMix64, reduced to 24 bits so that it is exact in `f32`.
+@overflow(wrap)
+priv fn random(mut w: World) -> f32 {
+    w.rng = w.rng + 0x9e3779b97f4a7c15u64
+    let z = w.rng
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z = z ^ (z >> 31)
+    (z >> 40).to_f32() / 8388608.0 - 1.0
+}
+
+/// Plain comparisons, so the result for -0 and NaN does not depend on the processor's own min and
+/// max instructions. NaN gives the bound nearest 0.
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x > hi { return hi }
+    if x > lo { return x }
+    if x <= lo { return lo }
+    0.0
+}
+
+/// Takes one step off a countdown.
+priv fn tick_down(n: u32) -> u32 { if n > 0 { n - 1 } else { 0 } }
