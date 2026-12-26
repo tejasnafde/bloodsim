@@ -1,0 +1,71 @@
+// Proves that WebAssembly and native agree to the last bit, and exercises the wrapper.
+// node js/check.mjs [path to the native tool]
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { loadBloodSim, SEATS } from './bloodsim.mjs';
+import { runScript } from './script.mjs';
+
+const out = (name) => fileURLToPath(new URL(`../out/${name}`, import.meta.url));
+const tool = process.argv[2] ?? [out('tool'), out('tool.exe')].find(existsSync);
+if (!tool) throw new Error('build the native tool first: blood build tool.main -o out/tool');
+
+const bytes = readFileSync(out('bloodsim.wasm'));
+const module = await WebAssembly.compile(bytes);
+assert.deepEqual(WebAssembly.Module.imports(module), [], 'the module needs nothing from its host');
+const { create } = await loadBloodSim(module);
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+for (const [seed, steps] of [[7, 600], [1, 600], [4294967295, 600], [7, 36000]]) {
+  const sim = create(seed);
+  runScript(sim, steps);
+  const wasm = `${sha256(sim.snapshot())} ${sim.snapshot().length}`;
+  const native = execFileSync(tool, ['check', String(seed), String(steps)], { encoding: 'utf8' }).trim();
+  assert.equal(wasm, native, `seed ${seed}, ${steps} steps: WebAssembly differs from native`);
+  console.log(`same  seed ${seed}, ${steps} steps: ${wasm}`);
+  sim.dispose();
+}
+
+// Restore and replay, through the wrapper.
+const a = create(7);
+runScript(a, 300);
+const saved = a.snapshot();
+runScript(a, 300);
+const b = create(1);
+assert.equal(b.restore(saved), true);
+assert.equal(b.tick, 300);
+runScript(b, 300);
+assert.equal(sha256(a.snapshot()), sha256(b.snapshot()));
+
+// The offsets the wrapper reads agree with the snapshot, whose layout is fixed.
+const snap = a.snapshot();
+const view = new DataView(snap.buffer);
+for (let seat = 0; seat < SEATS; seat++) {
+  const at = 28 + seat * 148;
+  const ship = a.ship(seat);
+  assert.equal(ship.pos[0], view.getFloat32(at, true));
+  assert.equal(ship.rot[3], view.getFloat32(at + 24, true));
+  assert.equal(ship.hull, view.getFloat32(at + 64, true));
+  assert.equal(ship.deaths, view.getUint32(at + 124, true));
+}
+assert.ok(a.shotCount > 0);
+const last = a.shotCount - 1;
+assert.equal(a.shot(last).pos[2], view.getFloat32(28 + 1480 + last * 36 + 8, true));
+assert.equal(a.shot(last).ownerId, view.getUint32(28 + 1480 + last * 36 + 28, true));
+
+// Network frame: close to the original, and bad bytes change nothing.
+const frame = a.netEncode();
+const c = create(2);
+const before = sha256(c.snapshot());
+assert.equal(c.netDecode(frame.subarray(1)), false);
+assert.equal(c.restore(frame), false);
+assert.equal(c.restore(new Uint8Array(100000)), false);
+assert.equal(sha256(c.snapshot()), before);
+assert.equal(c.netDecode(frame), true);
+for (let seat = 0; seat < SEATS; seat++) {
+  for (let axis = 0; axis < 3; axis++) assert.ok(Math.abs(c.ship(seat).pos[axis] - a.ship(seat).pos[axis]) <= 1 / 256);
+}
+assert.throws(() => a.setInput(10, { pitch: 0, yaw: 0, roll: 0, throttle: 0, buttons: 0 }), RangeError);
+console.log(`ok    snapshot ${snap.length} bytes, network frame ${frame.length} bytes, ${a.shotCount} shots`);
