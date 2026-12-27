@@ -24,4 +24,6 @@ The library uses Blood's `math` package, and every build contains parts of the B
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-Two small algorithms were written here from their published descriptions, with their published constants: SplitMix64 by Sebastiano Vigna (public domain) for the random generator, and a 32-bit integer mix in the style of Chris Wellons' hash-prospector (public domain) for the check match's flight plan.
+Small algorithms were written here from their published descriptions, with their published constants: Mulberry32 by Tommy Ettinger (public domain) for the random generator, and a 32-bit integer mix in the style of Chris Wellons' hash-prospector (public domain) for the check match's flight plan. FNV-1a by Glenn Fowler, Landon Curt Noll and Kiem-Phong Vo (public domain) hashes arena data and events.
+
+The flight and combat rules, the class numbers, the sample arena in `js/ring-arena.mjs` and the types in `js/sim.d.mts` come from Voidstrike, a game by the author of this library, who publishes them here under the MIT licence.

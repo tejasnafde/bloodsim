@@ -1,10 +1,10 @@
 {
   "name": "bloodsim",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic space flight simulation, written in Blood, as a WebAssembly module",
   "license": "MIT",
   "type": "module",
   "main": "bloodsim.mjs",
   "types": "bloodsim.d.mts",
-  "scripts": { "test": "node check.mjs", "bench": "node bench.mjs" }
+  "scripts": { "test": "node check.mjs && node sim-check.mjs", "bench": "node bench.mjs" }
 }

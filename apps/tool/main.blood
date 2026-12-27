@@ -32,6 +32,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     }
     if args.len() == 1 && args[0] == "bench" {
         for shots in [0u32, 300, 512] { std.sys.Stdio.write_out(timing(shots))? }
+        std.sys.Stdio.write_out(match_timing()?)?
         return 0
     }
     std.sys.Stdio.write_out(USAGE)?
@@ -71,4 +72,20 @@ fn timing(shots: u32) -> str {
     }
     times.sort()
     "native, 10 ships and ${w.shot_count} shots: median ${times[10000]} ns, p99 ${times[19800]} ns, worst ${times[19999]} ns\n"
+}
+
+/// The same for 12,000 steps of a whole match for flagships in the sample arena.
+fn match_timing() -> str fails { std.Malformed } {
+    let a = arena_of("ring")?
+    let w = bloodsim.World.new(a, 3)
+    w.reset(a, 3, bloodsim.Rules { mode: bloodsim.FLAGSHIPS })
+    let times: Vec<u64> = Vec.with_capacity(12000)
+    for _ in 0u64..12000 {
+        w.demo_inputs(a)
+        let start = std.perf.now_ns()
+        w.step(a)
+        times.push(std.perf.now_ns() - start)
+    }
+    times.sort()
+    "native, a whole match in the sample arena: median ${times[6000]} ns, p99 ${times[11880]} ns, worst ${times[11999]} ns\n"
 }
