@@ -32,6 +32,10 @@ pub const ALL_BUTTONS: u32 = 31
 
 /// Steps between a ship's death and its return at its start position.
 pub const RESPAWN_TICKS: u32 = 300
+/// Steps for which nothing hurts a ship that has just started.
+pub const PROTECT_TICKS: u32 = 150
+/// A ship that crashes this many steps after a hit, or fewer, counts as a kill for whoever hit it.
+pub const CREDIT_TICKS: u32 = 480
 /// Speed at which a ship leaves its start position.
 pub const LAUNCH_SPEED: f32 = 150.0
 
@@ -57,7 +61,7 @@ pub struct Input {
     pub buttons: u32 = 0
 }
 
-/// One ship: 39 four-byte fields with no padding. README.md lists the offsets.
+/// One ship: 42 four-byte fields with no padding. README.md lists the offsets.
 @repr(C)
 @derive(Copy)
 pub struct Ship {
@@ -109,6 +113,12 @@ pub struct Ship {
     pub kills: u32 = 0
     /// Times destroyed.
     pub deaths: u32 = 0
+    /// Steps left in which nothing hurts a ship that has just started. Firing ends it.
+    pub protect: u32 = 0
+    /// The id that hurt it last, or `NONE`.
+    pub hit_by: u32 = 0xffff_ffff
+    /// Steps since then, `CREDIT_TICKS` at most. A crash in that time counts as a kill.
+    pub hit_age: u32 = 480
     /// The pilot input in force.
     pub pitch_in: f32 = 0.0
     /// The pilot input in force.
@@ -155,10 +165,16 @@ pub struct World {
     pub shot_count: u32 = 0
     /// `Arena.hash` of the arena this match is played in.
     pub arena: u32 = 0
+    /// How many entries of `events` the last step wrote.
+    pub event_count: u32 = 0
+    /// Events of the last step that did not fit.
+    pub events_lost: u32 = 0
     /// One ship for each seat.
     pub ships: [Ship; 10]
     /// Live shots in the order they were fired, then unused entries.
     pub shots: [Shot; 512]
+    /// What happened in the last step, then unused entries.
+    pub events: [Event; 256]
 }
 
 /// Team of a seat: 0 or 1.
@@ -166,7 +182,7 @@ pub fn team_of(seat: u64) -> u32 { if seat < TEAM_SEATS { 0 } else { 1 } }
 
 /// A match at tick 0. Same as `World.reset` on fresh memory.
 pub fn World.new(a: Arena, seed: u32) -> World {
-    let w = World { ships: [Ship {}; 10], shots: [Shot {}; 512] }
+    let w = World { ships: [Ship {}; 10], shots: [Shot {}; 512], events: [Event {}; 256] }
     w.reset(a, seed)
     w
 }
@@ -183,6 +199,12 @@ pub fn World.reset(mut w: World, a: Arena, seed: u32) {
         w.ships[seat] = Ship {}
         launch(mut w, a, seat)
     }
+    forget_events(mut w)
+}
+
+priv fn forget_events(mut w: World) {
+    w.event_count = 0
+    w.events_lost = 0
 }
 
 /// Changes a seat's class and puts it back at its start with full hull. Kills, deaths and the
@@ -209,12 +231,17 @@ pub fn World.set_input(mut w: World, seat: u64, cmd: Input) -> bool {
 /// Advances the match by one step of 1/60 s. Never allocates. Pass the arena the match was started
 /// in: with any other one, peers no longer agree.
 pub fn World.step(mut w: World, a: Arena) {
+    forget_events(mut w)
     w.tick = w.tick.wrapping_add(1)
     for seat in 0u64..SEATS {
         if w.ships[seat].alive == 1 {
-            fly(mut w.ships[seat], a)
+            if fly(mut w.ships[seat], a) { emit(mut w, Event { kind: EVADED, who: seat.to_u32(), detail: w.ships[seat].evade_right }) }
             let crash = touch_ground(mut w.ships[seat], a)
-            if crash > CRASH_SPEED { let _ = hurt(mut w, seat, (crash - CRASH_SPEED) * CRASH_DAMAGE) }
+            if crash > CRASH_SPEED {
+                let at = w.ships[seat].pos
+                emit(mut w, Event { kind: SCRAPED, who: seat.to_u32(), amount: crash, pos: at })
+                hurt(mut w, seat, (crash - CRASH_SPEED) * CRASH_DAMAGE, seat.to_u32(), at)
+            }
             if w.ships[seat].alive == 1 { work_guns(mut w, seat) }
         } else {
             w.ships[seat].respawn = tick_down(w.ships[seat].respawn)
@@ -238,6 +265,7 @@ priv fn launch(mut w: World, a: Arena, seat: u64) {
         hull: class.hull
         shield: class.shield
         class: old.class
+        protect: PROTECT_TICKS
         kills: old.kills
         deaths: old.deaths
         pitch_in: old.pitch_in
@@ -248,6 +276,7 @@ priv fn launch(mut w: World, a: Arena, seat: u64) {
         // A button that is still held is not a new press.
         held: old.held
     }
+    emit(mut w, Event { kind: SPAWNED, who: seat.to_u32(), pos: spawn.pos })
 }
 
 /// The next random number, 0 up to 1. Mulberry32, cut to 24 bits so that it is exact in `f32`.

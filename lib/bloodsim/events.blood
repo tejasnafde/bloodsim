@@ -1,0 +1,87 @@
+/// What happened in the last step: a fixed-size list for sound, effects, rumble and score feeds.
+///
+/// Events are a report, not state. `World.step` starts a new list, a snapshot leaves them out, and
+/// the simulation never reads them.
+namespace bloodsim
+
+/// Most events in one step. Later ones are counted in `World.events_lost` and dropped.
+pub const MAX_EVENTS: u64 = 256
+
+/// A gun, a launcher or a turret fired. `who` is the owner, `detail` the kind of shot, `dir` its direction.
+pub const FIRED: u32 = 1
+/// `who` took `amount` damage from `other`. `detail` is 1 if a shield took it, at least in part.
+pub const HIT: u32 = 2
+/// `who` blew up. `detail` is one of the `BLAST_` values.
+pub const EXPLODED: u32 = 3
+/// `other` destroyed the ship `who`. They are the same for a plain crash.
+pub const KILLED: u32 = 4
+/// Something solid stopped a shot of the kind in `detail`.
+pub const IMPACT: u32 = 5
+/// A flak shell went off.
+pub const BURST: u32 = 6
+/// The ship `who` touched something at `amount` metres per second.
+pub const SCRAPED: u32 = 7
+/// The ship `who` left its start position.
+pub const SPAWNED: u32 = 8
+/// The ship `who` began a dodge roll. `detail` is 0 for left, 1 for right.
+pub const EVADED: u32 = 9
+/// The ship `who` has a full lock on `other`.
+pub const LOCKED: u32 = 10
+/// The match went into the phase in `detail`.
+pub const PHASE_BEGAN: u32 = 11
+
+/// `Event.detail` of `EXPLODED`: a ship.
+pub const BLAST_SHIP: u32 = 0
+/// `Event.detail` of `EXPLODED`: a missile. `who` is the id of the shot.
+pub const BLAST_MISSILE: u32 = 1
+/// `Event.detail` of `EXPLODED`: a part of a flagship.
+pub const BLAST_PART: u32 = 2
+/// `Event.detail` of `EXPLODED`: a whole flagship.
+pub const BLAST_FLAGSHIP: u32 = 3
+
+/// One thing that happened: twelve four-byte fields with no padding. Fields that a kind does not
+/// mention are 0.
+@repr(C)
+@derive(Copy)
+pub struct Event {
+    /// `FIRED`, `HIT` and so on.
+    pub kind: u32 = 0
+    /// The id it happened to.
+    pub who: u32 = 0
+    /// The other id in it.
+    pub other: u32 = 0
+    /// More about it, depending on the kind.
+    pub detail: u32 = 0
+    /// Team of whoever fired or blew up.
+    pub team: u32 = 0
+    /// Damage or speed.
+    pub amount: f32 = 0.0
+    /// Where.
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Which way, for `FIRED`.
+    pub dir: math.Vec3 = math.Vec3.ZERO
+}
+
+priv fn emit(mut w: World, e: Event) {
+    let at = w.event_count.to_u64()
+    if at >= MAX_EVENTS {
+        w.events_lost = w.events_lost + 1
+        return
+    }
+    w.events[at] = e
+    w.event_count = w.event_count + 1
+}
+
+/// Adds the last step's events to a running hash, so that two builds can compare whole matches.
+/// Start with 0.
+@overflow(wrap)
+pub fn World.hash_events(w: World, start: u32) -> u32 {
+    let h = start
+    for i in 0u64..w.event_count.to_u64() {
+        let e = w.events[i]
+        for n in [e.kind, e.who, e.other, e.detail, e.team, e.amount.to_bits(), e.pos.x.to_bits(), e.pos.y.to_bits(), e.pos.z.to_bits(), e.dir.x.to_bits(), e.dir.y.to_bits(), e.dir.z.to_bits()] {
+            h = (h ^ n) * 0x01000193u32
+        }
+    }
+    h
+}

@@ -25,9 +25,12 @@ export function scriptInput(plan, tick, seat) {
 }
 
 export function runScript(sim, plan, steps) {
+  let seen = 0;
   for (let i = 0; i < steps; i++) {
     const tick = sim.tick;
     for (let seat = 0; seat < SEATS; seat++) sim.setInput(seat, scriptInput(plan, tick, seat));
     sim.step();
+    seen = sim.hashEvents(seen);
   }
+  return seen;
 }

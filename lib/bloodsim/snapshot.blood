@@ -10,11 +10,11 @@ pub const SNAPSHOT_VERSION: u32 = 2
 /// Bytes before the first ship.
 pub const SNAPSHOT_HEADER: u64 = 28
 /// Bytes for each ship.
-pub const SNAPSHOT_SHIP: u64 = 156
+pub const SNAPSHOT_SHIP: u64 = 168
 /// Bytes for each live shot.
 pub const SNAPSHOT_SHOT: u64 = 40
 /// Bytes that always hold a snapshot.
-pub const SNAPSHOT_MAX: u64 = 22068
+pub const SNAPSHOT_MAX: u64 = 22188
 
 // The largest countdown a snapshot may hold.
 priv const COUNTDOWN_MAX: u32 = 65535
@@ -58,6 +58,7 @@ pub fn World.restore(mut w: World, data: [u8]) fails { std.Malformed } {
     w.tick = tick
     w.next_shot = next_shot
     w.shot_count = count
+    forget_events(mut w)
     for seat in 0u64..SEATS { w.ships[seat] = get_ship(mut r)? }
     for i in 0u64..count.to_u64() { w.shots[i] = get_shot(mut r)? }
 }
@@ -87,7 +88,7 @@ priv fn put_ship(mut out: [u8], mut at: u64, s: Ship) {
     put_vec3(mut out, mut at, s.vel)
     put_vec3(mut out, mut at, s.rate)
     for x in [s.throttle, s.energy, s.shield, s.hull, s.heat] { put_f32(mut out, mut at, x) }
-    for n in [s.class, s.alive, s.boosting, s.boost_lock, s.overheated, s.shield_wait, s.fire_wait, s.cool_wait, s.evade_left, s.evade_wait, s.evade_right, s.gun, s.respawn, s.kills, s.deaths] { put_u32(mut out, mut at, n) }
+    for n in [s.class, s.alive, s.boosting, s.boost_lock, s.overheated, s.shield_wait, s.fire_wait, s.cool_wait, s.evade_left, s.evade_wait, s.evade_right, s.gun, s.respawn, s.kills, s.deaths, s.protect, s.hit_by, s.hit_age] { put_u32(mut out, mut at, n) }
     for x in [s.pitch_in, s.yaw_in, s.roll_in, s.throttle_in] { put_f32(mut out, mut at, x) }
     put_u32(mut out, mut at, s.buttons)
     put_u32(mut out, mut at, s.held)
@@ -125,6 +126,13 @@ priv fn get_vec3(mut r: std.bytes.Reader, limit: f32) -> math.Vec3 fails { std.M
     let y = real(mut r, -limit, limit)?
     let z = real(mut r, -limit, limit)?
     math.Vec3.new(x, y, z)
+}
+
+/// The id of a ship, or `NONE`.
+priv fn get_id(mut r: std.bytes.Reader) -> u32 fails { std.Malformed } {
+    let id = word(mut r)?
+    if id != NONE && id.to_u64() >= SEATS { fail std.Malformed { at: r.pos() } }
+    id
 }
 
 /// A quaternion of length 1, give or take rounding.
@@ -165,6 +173,9 @@ priv fn get_ship(mut r: std.bytes.Reader) -> Ship fails { std.Malformed } {
     s.respawn = word_to(mut r, COUNTDOWN_MAX)?
     s.kills = word_to(mut r, 0x7fff_ffff)?
     s.deaths = word_to(mut r, 0x7fff_ffff)?
+    s.protect = word_to(mut r, COUNTDOWN_MAX)?
+    s.hit_by = get_id(mut r)?
+    s.hit_age = word_to(mut r, CREDIT_TICKS)?
     s.pitch_in = real(mut r, -1.0, 1.0)?
     s.yaw_in = real(mut r, -1.0, 1.0)?
     s.roll_in = real(mut r, -1.0, 1.0)?

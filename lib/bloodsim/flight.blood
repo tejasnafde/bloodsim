@@ -36,12 +36,13 @@ priv fn evade_of(buttons: u32) -> f32 {
 /// Radians that a dodge roll has turned when `left` steps of it remain.
 priv fn evade_turn(left: u32) -> f32 { smooth(1.0 - left.to_f32() / EVADE_TICKS.to_f32()) * TAU }
 
-/// Moves one living ship by one step.
-priv fn fly(mut s: Ship, a: Arena) {
+/// Moves one living ship by one step. Returns true when a dodge roll begins.
+priv fn fly(mut s: Ship, a: Arena) -> bool {
     let class = class_of(s.class)
 
     s.evade_wait = tick_down(s.evade_wait)
-    if evade_of(s.buttons) != 0.0 && evade_of(s.held) == 0.0 && s.evade_wait == 0 {
+    let dodges = evade_of(s.buttons) != 0.0 && evade_of(s.held) == 0.0 && s.evade_wait == 0
+    if dodges {
         s.evade_left = EVADE_TICKS
         s.evade_wait = class.evade_wait
         s.evade_right = if evade_of(s.buttons) > 0.0 { 1 } else { 0 }
@@ -88,6 +89,7 @@ priv fn fly(mut s: Ship, a: Arena) {
     }
     s.vel = nose.scale(along).add(drift)
     s.pos = s.pos.add(s.vel.scale(DT))
+    dodges
 }
 
 /// Past the soft edge the nose is pulled round to the middle, harder the further out.

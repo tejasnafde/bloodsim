@@ -1,5 +1,5 @@
-/// `check ARENA SEED STEPS [FILE]` prints the SHA-256 of the check match's snapshot. ARENA is `open`
-/// or `ring`. `scene SHOTS FILE` saves the timing scene. `arena FILE` saves the sample arena.
+/// `check ARENA SEED STEPS [FILE]` prints the SHA-256 of the check match's snapshot, its size
+/// and a hash of all events. ARENA is `open` or `ring`. `scene SHOTS FILE` saves the timing scene. `arena FILE` saves the sample arena.
 /// `bench` times a step.
 namespace tool
 
@@ -12,10 +12,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         let steps = std.num.parse_u32(args[3])?
         let a = arena_of(args[1])?
         let w = bloodsim.World.new(a, seed)
-        w.run_script(a, seed, steps)
+        let seen = w.run_script(a, seed, steps)
         let bytes = snapshot_of(w)
         if args.len() > 4 { std.sys.Fs.write_atomic(args[4], bytes)? }
-        std.sys.Stdio.write_out("${std.enc.hex_32(std.crypto.sha256(bytes))} ${bytes.len()}\n")?
+        std.sys.Stdio.write_out("${std.enc.hex_32(std.crypto.sha256(bytes))} ${bytes.len()} ${seen}\n")?
         return 0
     }
     if args.len() == 3 && args[0] == "scene" {

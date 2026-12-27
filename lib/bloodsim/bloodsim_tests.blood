@@ -34,7 +34,7 @@ fn angle_between(a: math.Quat, b: math.Quat) -> f64 {
 test "the struct sizes match the documented layout" {
     assert std.mem.size_of<Ship>() == SNAPSHOT_SHIP
     assert std.mem.size_of<Shot>() == SNAPSHOT_SHOT
-    assert std.mem.size_of<World>() == 20 + SEATS * SNAPSHOT_SHIP + MAX_SHOTS * SNAPSHOT_SHOT
+    assert std.mem.size_of<World>() == 28 + SEATS * SNAPSHOT_SHIP + MAX_SHOTS * SNAPSHOT_SHOT + MAX_EVENTS * 48
     assert SNAPSHOT_MAX == SNAPSHOT_HEADER + SEATS * SNAPSHOT_SHIP + MAX_SHOTS * SNAPSHOT_SHOT
     assert NET_MAX == NET_HEADER + SEATS * NET_SHIP + MAX_SHOTS * NET_SHOT
 }
@@ -43,18 +43,18 @@ test "the same seed and inputs give the same bytes" {
     let space = Arena.new()
     let a = World.new(space, 7)
     let b = World.new(space, 7)
-    a.run_script(space, 7, 1800)
-    b.run_script(space, 7, 1800)
+    let _ = a.run_script(space, 7, 1800)
+    let _ = b.run_script(space, 7, 1800)
     assert bytes_of(a) == bytes_of(b)
     let c = World.new(space, 8)
-    c.run_script(space, 8, 1800)
+    let _ = c.run_script(space, 8, 1800)
     assert bytes_of(a) != bytes_of(c)
 }
 
 test "the check match has fights in it" {
     let space = Arena.new()
     let w = World.new(space, 7)
-    w.run_script(space, 7, 600)
+    let _ = w.run_script(space, 7, 600)
     let hurt: u64 = 0
     for s in w.ships { if s.hull < class_of(s.class).hull || s.shield < class_of(s.class).shield || s.deaths > 0 { hurt = hurt + 1 } }
     let deaths: u32 = 0
@@ -66,21 +66,21 @@ test "the check match has fights in it" {
 test "a restored match goes on exactly as before" {
     let space = Arena.new()
     let a = World.new(space, 3)
-    a.run_script(space, 7, 437)
+    let _ = a.run_script(space, 7, 437)
     let saved = bytes_of(a)
-    a.run_script(space, 7, 900)
+    let _ = a.run_script(space, 7, 900)
     let b = World.new(space, 99)
-    b.run_script(space, 7, 50)
+    let _ = b.run_script(space, 7, 50)
     b.restore(saved)?
     assert bytes_of(b) == saved
-    b.run_script(space, 7, 900)
+    let _ = b.run_script(space, 7, 900)
     assert bytes_of(a) == bytes_of(b)
 }
 
 test "a bad snapshot fails and changes nothing" {
     let space = Arena.new()
     let w = World.new(space, 3)
-    w.run_script(space, 7, 200)
+    let _ = w.run_script(space, 7, 200)
     let good = bytes_of(w)
     let other = World.new(space, 4)
     let before = bytes_of(other)
@@ -115,9 +115,9 @@ test "a buffer that is too small gets nothing" {
 test "a step never allocates" {
     let space = Arena.new()
     let w = World.new(space, 5)
-    w.run_script(space, 7, 10)
+    let _ = w.run_script(space, 7, 10)
     let before = std.perf.heap_allocs()
-    w.run_script(space, 7, 600)
+    let _ = w.run_script(space, 7, 600)
     assert std.perf.heap_allocs() == before
 }
 
@@ -125,7 +125,7 @@ test "a long match keeps every number in range" {
     let space = Arena.new()
     let w = World.new(space, 11)
     for _ in 0u64..60 {
-        w.run_script(space, 7, 120)
+        let _ = w.run_script(space, 7, 120)
         for s in w.ships {
             assert s.pos.is_finite() && s.vel.is_finite()
             assert std.f32.abs(s.rot.length() - 1.0) < 0.0001
@@ -310,6 +310,8 @@ test "a glancing touch costs little and a crash kills" {
     w.ships[1].pos = math.Vec3.new(0.0, -2300.0, 900.0)
     w.ships[1].rot = math.Quat.from_xyzw(-0.70710677, 0.0, 0.0, 0.70710677)
     w.ships[1].vel = math.Vec3.new(0.0, -300.0, 0.0)
+    w.ships[0].protect = 0
+    w.ships[1].protect = 0
     let _ = w.set_input(0, Input { pitch: -0.05 })
     let _ = w.set_input(1, Input { buttons: BOOST })
     fly_for(mut w, a, 60)
@@ -351,6 +353,8 @@ fn duel() -> World {
     w.ships[5].pos = math.Vec3.new(0.0, 0.0, 0.0)
     w.ships[0].alive = 1
     w.ships[5].alive = 1
+    w.ships[0].protect = 0
+    w.ships[5].protect = 0
     w.ships[5].rot = math.Quat.IDENTITY
     w.ships[5].vel = w.ships[0].vel
     w
@@ -409,6 +413,64 @@ test "ships that touch are pushed apart and hurt" {
     assert w.ships[0].shield < class_of(FIGHTER).shield && w.ships[5].shield < class_of(FIGHTER).shield
 }
 
+/// How many events of a kind the last step wrote.
+fn count_of(w: World, kind: u32) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..w.event_count.to_u64() { if w.events[i].kind == kind { n = n + 1 } }
+    n
+}
+
+test "a kill is told in full" {
+    let space = Arena.new()
+    let w = duel()
+    let _ = w.set_input(0, Input { buttons: FIRE })
+    w.step(space)
+    assert count_of(w, FIRED) == 1 && w.events[0].who == 0
+    assert w.events[0].dir.z < -0.99 && w.events[0].pos.distance(w.shots[0].pos) < 20.0
+    w.ships[5].shield = 0.0
+    w.ships[5].shield_wait = 600
+    w.ships[5].hull = 1.0
+    while w.ships[5].alive == 1 && w.tick < 600 { w.step(space) }
+    assert count_of(w, HIT) == 1 && count_of(w, EXPLODED) == 1 && count_of(w, KILLED) == 1
+    for i in 0u64..w.event_count.to_u64() {
+        let e = w.events[i]
+        if e.kind == HIT { assert e.who == 5 && e.other == 0 && e.detail == 0 && e.amount == 9.0 }
+        if e.kind == KILLED { assert e.who == 5 && e.other == 0 }
+    }
+    // Each step starts a new list.
+    let _ = w.set_input(0, Input {})
+    w.ships[0].fire_wait = 100
+    w.step(space)
+    assert count_of(w, KILLED) == 0
+}
+
+test "a ship that crashes soon after a hit is a kill for whoever hit it" {
+    for (age, credited) in [(100u32, 1u32), (CREDIT_TICKS, 0)] {
+        let w = duel()
+        w.ships[5].hit_by = 0
+        w.ships[5].hit_age = age
+        hurt(mut w, 5, 1000.0, 5, math.Vec3.ZERO)
+        assert w.ships[5].alive == 0 && w.ships[5].deaths == 1 && w.ships[0].kills == credited
+    }
+}
+
+test "nothing hurts a ship that has just started, until it fires" {
+    let space = Arena.new()
+    let w = World.new(space, 1)
+    hurt(mut w, 5, 50.0, 0, math.Vec3.ZERO)
+    assert w.event_count == 0 && w.ships[5].shield == class_of(FIGHTER).shield
+    let _ = w.set_input(5, Input { buttons: FIRE })
+    w.step(space)
+    hurt(mut w, 5, 50.0, 0, math.Vec3.ZERO)
+    assert w.ships[5].shield < class_of(FIGHTER).shield
+}
+
+test "too many events are counted, not written" {
+    let w = World.new(Arena.new(), 1)
+    for _ in 0u64..300 { emit(mut w, Event { kind: IMPACT }) }
+    assert w.event_count.to_u64() == MAX_EVENTS && w.events_lost == 44
+}
+
 test "bad seats, classes and numbers are refused or cleaned" {
     let space = Arena.new()
     let w = World.new(space, 1)
@@ -426,7 +488,7 @@ test "a network frame comes back within its stated error" {
     let _ = a.set_class(space, 2, BOMBER)
     let _ = a.set_class(space, 7, INTERCEPTOR)
     for _ in 0u64..20 {
-        a.run_script(space, 7, 97)
+        let _ = a.run_script(space, 7, 97)
         let b = World.new(space, 0)
         b.net_decode(frame_of(a))?
         assert b.tick == a.tick && b.shot_count == a.shot_count
@@ -465,7 +527,7 @@ test "packed quaternions stay within 0.005 radians" {
 test "a bad network frame fails and changes nothing" {
     let space = Arena.new()
     let a = World.new(space, 3)
-    a.run_script(space, 7, 100)
+    let _ = a.run_script(space, 7, 100)
     let good = frame_of(a)
     assert a.shot_count > 0
     let w = World.new(space, 4)
@@ -488,19 +550,19 @@ test "a bad network frame fails and changes nothing" {
 test "a decoded world can be stepped and saved" {
     let space = Arena.new()
     let a = World.new(space, 3)
-    a.run_script(space, 7, 500)
+    let _ = a.run_script(space, 7, 500)
     let b = World.new(space, 0)
     b.net_decode(frame_of(a))?
-    b.run_script(space, 7, 300)
+    let _ = b.run_script(space, 7, 300)
     let c = World.new(space, 0)
     c.restore(bytes_of(b))?
 }
 
 test "every target reaches the same hash" {
     // Change these only together with SNAPSHOT_VERSION: a new hash means old peers disagree.
-    for (a, want) in [(Arena.new(), "d74183f8a230d8f43b72506309eea3931cc097b98a44ed32297f37ed9a6caaf9"), (ring()?, "47beaf0aa58c4381c5d2d2bed69d66a4865bfc2931a7a0b7f6d4951b75a8b6a5")] {
+    for (a, want) in [(Arena.new(), "eb38b0866d2d4a2ea1a99bffadfe5979c94e506a4174dcd34ad23f2f5d613bdc"), (ring()?, "dbf89fdf5b1529349041b7a163876e1159dbad241cf8d2523373942a2c460f72")] {
         let w = World.new(a, 7)
-        w.run_script(a, 7, 600)
+        let _ = w.run_script(a, 7, 600)
         assert std.enc.hex_32(std.crypto.sha256(bytes_of(w))) == want
     }
 }

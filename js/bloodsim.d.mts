@@ -1,9 +1,11 @@
 /** Ships in a match. Seats 0 to 4 are team 0, seats 5 to 9 are team 1. */
 export const SEATS: 10;
+export const MAX_SHOTS: 512;
 export const TICK_RATE: 60;
 /** Bits for `SimInput.buttons`. The evade bits act once per press. */
 export const BUTTONS: { boost: 1; brake: 2; fire: 4; evadeLeft: 8; evadeRight: 16 };
 export type ShipClass = 'interceptor' | 'fighter' | 'bomber';
+export const EVENT_KINDS: string[];
 export const CLASSES: ShipClass[];
 
 export interface SimInput {
@@ -38,6 +40,21 @@ export interface SimShip {
   team: 0 | 1;
 }
 
+export type EventKind =
+  | 'fired' | 'hit' | 'exploded' | 'killed' | 'impact' | 'burst' | 'scraped' | 'spawned' | 'evaded' | 'locked' | 'phaseBegan';
+
+/** One thing that happened in the last step. Fields a kind does not use are 0; events.blood explains each kind. */
+export interface SimEventRecord {
+  kind: EventKind;
+  who: number;
+  other: number;
+  detail: number;
+  team: number;
+  amount: number;
+  pos: [number, number, number];
+  dir: [number, number, number];
+}
+
 export interface SimShot {
   pos: [number, number, number];
   vel: [number, number, number];
@@ -67,6 +84,12 @@ export declare class BloodSim {
   step(): void;
   ship(seat: number): SimShip;
   shot(index: number): SimShot;
+  /** What happened in the last step. */
+  events(): SimEventRecord[];
+  /** Events of the last step that did not fit into its buffer. */
+  readonly eventsLost: number;
+  /** Adds the last step's events to a running hash, to compare whole matches. */
+  hashEvents(hash?: number): number;
   snapshot(): Uint8Array;
   restore(bytes: Uint8Array): boolean;
   netEncode(): Uint8Array;

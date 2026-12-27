@@ -30,12 +30,16 @@ pub fn script_input(plan: u32, tick: u32, seat: u32) -> Input {
     }
 }
 
-/// Runs check match number `plan` for `steps` steps from where the world is.
-pub fn World.run_script(mut w: World, a: Arena, plan: u32, steps: u32) {
+/// Runs check match number `plan` for `steps` steps from where the world is. Returns
+/// `World.hash_events` over all of them.
+pub fn World.run_script(mut w: World, a: Arena, plan: u32, steps: u32) -> u32 {
+    let seen: u32 = 0
     for _ in 0u32..steps {
         for seat in 0u64..SEATS { let _ = w.set_input(seat, script_input(plan, w.tick, seat.to_u32())) }
         w.step(a)
+        seen = w.hash_events(seen)
     }
+    seen
 }
 
 /// A world for timing: ten ships and `shots` shots that never hit and outlive any benchmark.

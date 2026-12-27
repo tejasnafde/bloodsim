@@ -24,6 +24,8 @@ priv const RAM_MOST: f32 = 100.0
 priv fn work_guns(mut w: World, seat: u64) {
     let s = w.ships[seat]
     let class = class_of(s.class)
+    s.protect = tick_down(s.protect)
+    if s.hit_age < CREDIT_TICKS { s.hit_age = s.hit_age + 1 }
     s.shield_wait = tick_down(s.shield_wait)
     if s.shield_wait == 0 { s.shield = smaller(class.shield, s.shield + class.shield_refill * DT) }
     s.cool_wait = tick_down(s.cool_wait)
@@ -35,6 +37,7 @@ priv fn work_guns(mut w: World, seat: u64) {
         let gun = turned(s.rot, math.Vec3.new(if s.gun == 1 { class.gun.x } else { -class.gun.x }, class.gun.y, class.gun.z))
         let aim = s.forward().scale(CONVERGE).sub(gun).normalize_or_zero()
         add_shot(mut w, Shot { pos: s.pos.add(gun), vel: aim.scale(SHOT_SPEED), owner: seat.to_u32(), life: SHOT_LIFE, damage: class.laser })
+        s.protect = 0
         s.gun = 1 - s.gun
         s.fire_wait = class.fire_wait
         s.cool_wait = COOL_WAIT
@@ -51,6 +54,7 @@ priv fn add_shot(mut w: World, shot: Shot) {
     w.shots[at].id = w.next_shot
     w.shot_count = w.shot_count + 1
     w.next_shot = w.next_shot.wrapping_add(1)
+    emit(mut w, Event { kind: FIRED, who: shot.owner, team: team_of(shot.owner.to_u64()), pos: shot.pos, dir: shot.vel.normalize_or_zero() })
 }
 
 /// Moves every shot, and lands those that meet an enemy ship or something solid in this step.
@@ -70,9 +74,9 @@ priv fn move_shots(mut w: World, a: Arena) {
         }
         let wall = a.segment_hit(shot.pos, path)
         if wall < t {
-            // Solid things stop a shot.
+            emit(mut w, Event { kind: IMPACT, pos: shot.pos.add(path.scale(wall)) })
         } else if hit < SEATS {
-            if hurt(mut w, hit, shot.damage) { w.ships[shot.owner.to_u64()].kills = w.ships[shot.owner.to_u64()].kills + 1 }
+            hurt(mut w, hit, shot.damage, shot.owner, shot.pos.add(path.scale(t)))
         } else if shot.life > 1 {
             shot.pos = shot.pos.add(path)
             shot.life = shot.life - 1
@@ -115,10 +119,15 @@ priv fn collide_ships(mut w: World) {
                     let speed = larger(0.0, -(w.ships[i].vel.sub(w.ships[j].vel).dot(away)))
                     let _ = bounce(mut w.ships[i], away, 0.2)
                     let _ = bounce(mut w.ships[j], away.neg(), 0.2)
-                    if speed >= RAM_SPEED && team_of(i) != team_of(j) {
-                        let damage = smaller(RAM_MOST, speed * RAM_DAMAGE)
-                        let _ = hurt(mut w, i, damage)
-                        let _ = hurt(mut w, j, damage)
+                    if speed >= RAM_SPEED {
+                        let at = w.ships[i].pos.add(w.ships[j].pos).scale(0.5)
+                        emit(mut w, Event { kind: SCRAPED, who: i.to_u32(), amount: speed, pos: at })
+                        emit(mut w, Event { kind: SCRAPED, who: j.to_u32(), amount: speed, pos: at })
+                        if team_of(i) != team_of(j) {
+                            let damage = smaller(RAM_MOST, speed * RAM_DAMAGE)
+                            hurt(mut w, i, damage, j.to_u32(), at)
+                            hurt(mut w, j, damage, i.to_u32(), at)
+                        }
                     }
                 }
             }
@@ -126,17 +135,31 @@ priv fn collide_ships(mut w: World) {
     }
 }
 
-/// Takes damage off the shield, then the hull. Returns true when it destroys the ship.
-priv fn hurt(mut w: World, seat: u64, damage: f32) -> bool {
-    if w.ships[seat].alive == 0 { return false }
-    let soaked = smaller(w.ships[seat].shield, damage)
-    w.ships[seat].shield_wait = class_of(w.ships[seat].class).shield_wait
-    w.ships[seat].shield = w.ships[seat].shield - soaked
-    w.ships[seat].hull = larger(0.0, w.ships[seat].hull - (damage - soaked))
-    if w.ships[seat].hull > 0.0 { return false }
-    w.ships[seat].alive = 0
-    w.ships[seat].boosting = 0
-    w.ships[seat].respawn = RESPAWN_TICKS
-    w.ships[seat].deaths = w.ships[seat].deaths + 1
-    true
+/// Takes damage off the shield, then the hull. `by` is the id that did it, or the ship itself for a
+/// crash.
+priv fn hurt(mut w: World, seat: u64, damage: f32, by: u32, at: math.Vec3) {
+    let s = w.ships[seat]
+    let me = seat.to_u32()
+    if s.alive == 0 || s.protect > 0 || damage <= 0.0 { return }
+    emit(mut w, Event { kind: HIT, who: me, other: by, detail: if s.shield > 0.0 { 1 } else { 0 }, amount: damage, pos: at })
+    if by != me {
+        s.hit_by = by
+        s.hit_age = 0
+    }
+    let soaked = smaller(s.shield, damage)
+    s.shield_wait = class_of(s.class).shield_wait
+    s.shield = s.shield - soaked
+    s.hull = larger(0.0, s.hull - (damage - soaked))
+    if s.hull <= 0.0 {
+        s.alive = 0
+        s.boosting = 0
+        s.respawn = RESPAWN_TICKS
+        s.deaths = s.deaths + 1
+        // A crash soon after a hit is a kill for whoever landed it.
+        let killer = if by == me && s.hit_by != NONE && s.hit_age < CREDIT_TICKS { s.hit_by } else { by }
+        emit(mut w, Event { kind: EXPLODED, who: me, detail: BLAST_SHIP, team: team_of(seat), pos: s.pos })
+        emit(mut w, Event { kind: KILLED, who: me, other: killer, pos: s.pos })
+        if killer.to_u64() < SEATS && team_of(killer.to_u64()) != team_of(seat) { w.ships[killer.to_u64()].kills = w.ships[killer.to_u64()].kills + 1 }
+    }
+    w.ships[seat] = s
 }

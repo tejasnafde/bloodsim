@@ -1,11 +1,14 @@
 // A thin wrapper over out/bloodsim.wasm. No dependencies; runs in Node and in browsers.
 // Types are in bloodsim.d.mts. The memory layout is in README.md.
 
-const ABI_VERSION = 2;
+const ABI_VERSION = 3;
 
 export const SEATS = 10;
+export const MAX_SHOTS = 512;
 export const TICK_RATE = 60;
 export const BUTTONS = { boost: 1, brake: 2, fire: 4, evadeLeft: 8, evadeRight: 16 };
+/** Event kinds by number. The library's events.blood says what each field means. */
+export const EVENT_KINDS = ['', 'fired', 'hit', 'exploded', 'killed', 'impact', 'burst', 'scraped', 'spawned', 'evaded', 'locked', 'phaseBegan'];
 export const CLASSES = ['interceptor', 'fighter', 'bomber'];
 
 // Every field is one or more four-byte words, in the order of the structs in the library. A name
@@ -20,16 +23,18 @@ const layout = (...fields) => {
   }
   return { at, words };
 };
-const WORLD = layout('+rng', '+tick', '+nextShot', '+shotCount', '+arena');
+const WORLD = layout('+rng', '+tick', '+nextShot', '+shotCount', '+arena', '+eventCount', '+eventsLost');
 const SHIP = layout(
   'pos:3', 'rot:4', 'vel:3', 'rate:3', 'throttle', 'energy', 'shield', 'hull', 'heat',
   '+cls', '+alive', '+boosting', '+boostLock', '+overheated', '+shieldWait', '+fireWait', '+coolWait',
-  '+evadeLeft', '+evadeWait', '+evadeRight', '+gun', '+respawn', '+kills', '+deaths',
+  '+evadeLeft', '+evadeWait', '+evadeRight', '+gun', '+respawn', '+kills', '+deaths', '+protect', '+hitBy', '+hitAge',
   'pitchIn', 'yawIn', 'rollIn', 'throttleIn', '+buttons', '+held',
 );
 const SHOT = layout('pos:3', 'vel:3', '+id', '+owner', '+life', 'damage');
 const SHIPS = WORLD.words;
+const EVENT = layout('+kind', '+who', '+other', '+detail', '+team', 'amount', 'pos:3', 'dir:3');
 const SHOTS = SHIPS + SEATS * SHIP.words;
+const EVENTS = SHOTS + MAX_SHOTS * SHOT.words;
 
 /** Compiles the module once. `source` is its bytes, a WebAssembly.Module, or a fetch Response. */
 export async function loadBloodSim(source) {
@@ -161,6 +166,38 @@ export class BloodSim {
     const u = this.#u32;
     const o = SHOTS + index * SHOT.words;
     return { pos: [f[o], f[o + 1], f[o + 2]], vel: [f[o + 3], f[o + 4], f[o + 5]], id: u[o + SHOT.at.id], ownerId: u[o + SHOT.at.owner] };
+  }
+
+  /** Events of the last step that did not fit into its buffer. */
+  get eventsLost() { return this.#views().#u32[WORLD.at.eventsLost]; }
+
+  /** Copies what happened in the last step out of linear memory. */
+  events() {
+    this.#views();
+    const f = this.#f32;
+    const u = this.#u32;
+    const { at } = EVENT;
+    return Array.from({ length: u[WORLD.at.eventCount] }, (_, i) => {
+      const o = EVENTS + i * EVENT.words;
+      return {
+        kind: EVENT_KINDS[u[o + at.kind]],
+        who: u[o + at.who],
+        other: u[o + at.other],
+        detail: u[o + at.detail],
+        team: u[o + at.team],
+        amount: f[o + at.amount],
+        pos: [f[o + at.pos], f[o + at.pos + 1], f[o + at.pos + 2]],
+        dir: [f[o + at.dir], f[o + at.dir + 1], f[o + at.dir + 2]],
+      };
+    });
+  }
+
+  /** Adds the last step's events to a running hash, the same as `World.hash_events`. */
+  hashEvents(hash = 0) {
+    this.#views();
+    const words = this.#u32.subarray(EVENTS, EVENTS + this.#u32[WORLD.at.eventCount] * EVENT.words);
+    for (const word of words) hash = Math.imul(hash ^ word, 0x01000193) >>> 0;
+    return hash;
   }
 
   /** The exact state as bytes of its own. */

@@ -28,8 +28,8 @@ assert.throws(() => loadArena(ringBytes.subarray(4)), RangeError);
 
 for (const [arena, seed, steps] of [['open', 7, 600], ['open', 4294967295, 600], ['open', 7, 36000], ['ring', 7, 600], ['ring', 1, 36000]]) {
   const sim = create(seed, arena === 'ring' ? ring : undefined);
-  runScript(sim, seed, steps);
-  const wasm = `${sha256(sim.snapshot())} ${sim.snapshot().length}`;
+  const seen = runScript(sim, seed, steps);
+  const wasm = `${sha256(sim.snapshot())} ${sim.snapshot().length} ${seen}`;
   const native = execFileSync(tool, ['check', arena, String(seed), String(steps)], { encoding: 'utf8' }).trim();
   assert.equal(wasm, native, `${arena} arena, seed ${seed}, ${steps} steps: WebAssembly differs from native`);
   console.log(`same  ${arena} arena, seed ${seed}, ${steps} steps: ${wasm}`);
@@ -51,7 +51,7 @@ assert.equal(sha256(a.snapshot()), sha256(b.snapshot()));
 const snap = a.snapshot();
 const view = new DataView(snap.buffer);
 for (let seat = 0; seat < SEATS; seat++) {
-  const at = 28 + seat * 156;
+  const at = 28 + seat * 168;
   const ship = a.ship(seat);
   assert.equal(ship.pos[0], view.getFloat32(at, true));
   assert.equal(ship.rot[3], view.getFloat32(at + 24, true));
@@ -60,8 +60,8 @@ for (let seat = 0; seat < SEATS; seat++) {
 }
 assert.ok(a.shotCount > 0);
 const last = a.shotCount - 1;
-assert.equal(a.shot(last).pos[2], view.getFloat32(28 + 1560 + last * 40 + 8, true));
-assert.equal(a.shot(last).ownerId, view.getUint32(28 + 1560 + last * 40 + 28, true));
+assert.equal(a.shot(last).pos[2], view.getFloat32(28 + 1680 + last * 40 + 8, true));
+assert.equal(a.shot(last).ownerId, view.getUint32(28 + 1680 + last * 40 + 28, true));
 
 // Network frame: close to the original, and bad bytes change nothing.
 const frame = a.netEncode();

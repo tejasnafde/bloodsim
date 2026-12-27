@@ -6,7 +6,7 @@ namespace bloodsim_c
 
 /// Version of this function list and of the struct layout behind the pointer.
 @export("bs_abi_version")
-pub fn bs_abi_version() -> u32 { 2 }
+pub fn bs_abi_version() -> u32 { 3 }
 
 /// Bytes in a world.
 @export("bs_world_size")

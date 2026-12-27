@@ -14,7 +14,8 @@ Version 0.1.0, an experiment. Blood itself is pre-alpha, so expect to pin the co
 | Lasers with heat and lockout, shields that refill after a delay | Missiles, target locks, aim assist |
 | Shot and ship collisions with each other, respawn after 5 s | |
 | A static arena as data: balls, rods, boxes, pipes, ring pieces, a globe with craters and trenches, an edge that turns ships back | Capital ships that can be damaged |
-| Exact snapshot and restore, lossy network frames | Events (what fired, hit or exploded in a step) |
+| Exact snapshot and restore, lossy network frames | |
+| Events: what fired, hit, exploded, scraped or started in a step | |
 | WebAssembly module and JavaScript wrapper | Match phases, scores, winners |
 
 ## Use it from JavaScript
@@ -76,6 +77,7 @@ w.restore(out)?
 | `w.restore(data) fails { std.Malformed }` | `bs_restore(world, ptr, len) -> 1 or 0` | `sim.restore(bytes)` |
 | `w.net_encode(mut out) -> u64` | `bs_net_encode(world, ptr, len) -> bytes written` | `sim.netEncode()` |
 | `w.net_decode(data) fails { std.Malformed }` | `bs_net_decode(world, ptr, len) -> 1 or 0` | `sim.netDecode(bytes)` |
+| `w.events[i]`, `w.event_count` | read linear memory, see below | `sim.events()` |
 | `w.ships[seat]`, `w.shots[i]` | read linear memory, see below | `sim.ship(seat)`, `sim.shot(i)` |
 | size constants | `bs_world_size`, `bs_arena_size`, `bs_snapshot_max`, `bs_net_max`, `bs_abi_version` | used by the wrapper |
 
@@ -91,7 +93,7 @@ Everything is little-endian, and every field below is four bytes unless it says 
 
 ### Exact snapshot, version 2
 
-28 + 1560 + 40 x shots bytes, at most 22,068.
+28 + 1680 + 40 x shots bytes, at most 22,188.
 
 | Offset | Field |
 | --- | --- |
@@ -102,8 +104,8 @@ Everything is little-endian, and every field below is four bytes unless it says 
 | 16 | id of the next shot |
 | 20 | number of shots |
 | 24 | hash of the arena, 0 for open space |
-| 28 | ten ships, 156 bytes each |
-| 1588 | shots, 40 bytes each |
+| 28 | ten ships, 168 bytes each |
+| 1708 | shots, 40 bytes each |
 
 A ship, by byte offset:
 
@@ -115,13 +117,18 @@ A ship, by byte offset:
 | 92, 96, 100 | steps until: the shield refills, the guns are ready, the guns cool |
 | 104, 108, 112 | dodge roll: steps left, steps until the next, direction |
 | 116, 120, 124, 128 | next gun, steps to respawn, kills, deaths |
-| 132, 136, 140, 144, 148, 152 | pilot input: pitch, yaw, roll, throttle (f32), buttons, buttons of the step before (u32) |
+| 132, 136, 140 | steps of protection left after a start, id that hit it last (0xffffffff for none), steps since |
+| 144, 148, 152, 156, 160, 164 | pilot input: pitch, yaw, roll, throttle (f32), buttons, buttons of the step before (u32) |
 
 A shot: position at 0, velocity at 12, id at 24, owner seat at 28, steps left at 32, damage (f32) at 36.
 
 ### In memory
 
-A world is 22,060 bytes: generator state at 0, tick at 4, next shot id at 8, shot count at 12, arena hash at 16, ships at 20, shots at 1580. Ships and shots have the same layout as in a snapshot.
+A world is 34,476 bytes: generator state at 0, tick at 4, next shot id at 8, shot count at 12, arena hash at 16, event count at 20, events lost at 24, ships at 28, shots at 1708, events at 22,188. Ships and shots have the same layout as in a snapshot.
+
+### Events
+
+`w.events[0..w.event_count]` in Blood, `sim.events()` in JavaScript, says what the last step did. The list holds 256; `events_lost` counts any beyond that. Events are not part of a snapshot. An event is 48 bytes: kind, who, other, detail, team (u32), amount (f32), position (3 x f32), direction (3 x f32). `lib/bloodsim/events.blood` says what each kind puts in them.
 
 ### Arena data, version 1
 
