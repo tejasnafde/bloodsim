@@ -3,6 +3,6 @@ Package {
     name: "bloodsim_c"
     version: "0.1.0"
     caps: []
-    deps: [Dep { name: "bloodsim" }]
+    deps: [Dep { name: "bloodsim" }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bs_*"] }
 }

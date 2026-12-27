@@ -1,8 +1,8 @@
 // The flight plan of the check match. Must stay the same as lib/bloodsim/script.blood.
 import { BUTTONS, SEATS } from './bloodsim.mjs';
 
-export function scriptInput(tick, seat) {
-  let h = (Math.imul(Math.floor(tick / 20), 0x9e3779b1) + Math.imul(seat, 0x85ebca6b) + 1) >>> 0;
+export function scriptInput(plan, tick, seat) {
+  let h = (Math.imul(Math.floor(tick / 20), 0x9e3779b1) + Math.imul(seat, 0x85ebca6b) + Math.imul(plan, 0xc2b2ae35) + 1) >>> 0;
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0;
   h = Math.imul(h ^ (h >>> 12), 0x297a2d39) >>> 0;
   h = (h ^ (h >>> 15)) >>> 0;
@@ -24,10 +24,10 @@ export function scriptInput(tick, seat) {
   };
 }
 
-export function runScript(sim, steps) {
+export function runScript(sim, plan, steps) {
   for (let i = 0; i < steps; i++) {
     const tick = sim.tick;
-    for (let seat = 0; seat < SEATS; seat++) sim.setInput(seat, scriptInput(tick, seat));
+    for (let seat = 0; seat < SEATS; seat++) sim.setInput(seat, scriptInput(plan, tick, seat));
     sim.step();
   }
 }

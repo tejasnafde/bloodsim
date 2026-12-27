@@ -12,7 +12,8 @@ Version 0.1.0, an experiment. Blood itself is pre-alpha, so expect to pin the co
 | --- | --- |
 | Throttle, boost, brake, dodge roll, three ship classes | Bots |
 | Lasers with heat and lockout, shields that refill after a delay | Missiles, target locks, aim assist |
-| Shot and ship collisions with spheres, respawn after 5 s | Terrain, capital ships, an arena boundary |
+| Shot and ship collisions with each other, respawn after 5 s | |
+| A static arena as data: balls, rods, boxes, pipes, ring pieces, a globe with craters and trenches, an edge that turns ships back | Capital ships that can be damaged |
 | Exact snapshot and restore, lossy network frames | Events (what fired, hit or exploded in a step) |
 | WebAssembly module and JavaScript wrapper | Match phases, scores, winners |
 
@@ -23,9 +24,11 @@ Version 0.1.0, an experiment. Blood itself is pre-alpha, so expect to pin the co
 ```js
 import { readFileSync } from 'node:fs';
 import { loadBloodSim, BUTTONS } from './js/bloodsim.mjs';
+import { ringArena } from './js/ring-arena.mjs'; // or encodeArena(your own description)
 
-const { create } = await loadBloodSim(readFileSync('out/bloodsim.wasm')); // or fetch(url) in a browser
-const sim = create(7); // the seed
+const { create, loadArena } = await loadBloodSim(readFileSync('out/bloodsim.wasm')); // or fetch(url) in a browser
+const arena = loadArena(ringArena()); // leave the arena out for open space
+const sim = create(7, arena); // 7 is the seed
 
 sim.setInput(0, { pitch: 0.2, yaw: 0, roll: 0, throttle: 0.5, buttons: BUTTONS.fire });
 for (let i = 0; i < 60; i++) sim.step(); // one second
@@ -47,9 +50,11 @@ deps: [Dep { name: "bloodsim", source: .Git { url: "https://github.com/tejasnafd
 ```
 
 ```blood
-let w = bloodsim.World.new(7)
+let a = bloodsim.Arena.new()            // open space
+a.load(bloodsim.sample_arena())?         // or the bytes from encodeArena in js/arena.mjs
+let w = bloodsim.World.new(a, 7)
 let _ = w.set_input(0, bloodsim.Input { pitch: 0.2, buttons: bloodsim.FIRE })
-for _ in 0u32..60 { w.step() }
+for _ in 0u32..60 { w.step(a) }
 
 let out = std.bytes.Bytes.zeroed(bloodsim.SNAPSHOT_MAX).into_vec()
 out.truncate(w.snapshot(mut out))
@@ -60,18 +65,21 @@ w.restore(out)?
 
 | Blood (`bloodsim.`) | WebAssembly export | JavaScript |
 | --- | --- | --- |
-| `World.new(seed)`, `w.reset(seed)` | `bs_reset(world, seed)` | `create(seed)`, `sim.reset(seed)` |
-| `w.set_class(seat, class) -> bool` | `bs_set_class(world, seat, class) -> 1 or 0` | `sim.setClass(seat, 'bomber')` |
+| `Arena.new()`, `a.clear()` | `bs_arena_clear(arena)` | `create(seed)` makes one |
+| `a.load(data) fails { std.Malformed }` | `bs_arena_load(arena, ptr, len) -> 1 or 0` | `loadArena(bytes)` |
+| `a.distance(point) -> f32` | `bs_arena_distance(arena, x, y, z) -> f32` | `arena.distance([x, y, z])` |
+| `World.new(a, seed)`, `w.reset(a, seed)` | `bs_reset(world, arena, seed)` | `create(seed, arena)`, `sim.reset(seed)` |
+| `w.set_class(a, seat, class) -> bool` | `bs_set_class(world, arena, seat, class) -> 1 or 0` | `sim.setClass(seat, 'bomber')` |
 | `w.set_input(seat, Input) -> bool` | `bs_set_input(world, seat, pitch, yaw, roll, throttle, buttons) -> 1 or 0` | `sim.setInput(seat, input)` |
-| `w.step()` | `bs_step(world)` | `sim.step()` |
+| `w.step(a)` | `bs_step(world, arena)` | `sim.step()` |
 | `w.snapshot(mut out) -> u64` | `bs_snapshot(world, ptr, len) -> bytes written` | `sim.snapshot()` |
 | `w.restore(data) fails { std.Malformed }` | `bs_restore(world, ptr, len) -> 1 or 0` | `sim.restore(bytes)` |
 | `w.net_encode(mut out) -> u64` | `bs_net_encode(world, ptr, len) -> bytes written` | `sim.netEncode()` |
 | `w.net_decode(data) fails { std.Malformed }` | `bs_net_decode(world, ptr, len) -> 1 or 0` | `sim.netDecode(bytes)` |
 | `w.ships[seat]`, `w.shots[i]` | read linear memory, see below | `sim.ship(seat)`, `sim.shot(i)` |
-| size constants | `bs_world_size`, `bs_snapshot_max`, `bs_net_max`, `bs_abi_version` | used by the wrapper |
+| size constants | `bs_world_size`, `bs_arena_size`, `bs_snapshot_max`, `bs_net_max`, `bs_abi_version` | used by the wrapper |
 
-The caller owns the memory. Allocate `bs_world_size()` bytes with `blood_alloc(size, 16)`, call `bs_reset`, pass that pointer from then on, and free it with `blood_free(pointer, size)`. A null pointer traps.
+The caller owns the memory. Allocate `bs_arena_size()` bytes with `blood_alloc(size, 16)` and call `bs_arena_load` or `bs_arena_clear`. Do the same with `bs_world_size()` and `bs_reset`. Pass those pointers from then on, and free them with `blood_free(pointer, size)`. A null pointer traps. Many worlds can share an arena, which no step changes.
 
 `restore` and `net_decode` check what they read. Bad bytes from a peer are refused and leave the world unchanged.
 
@@ -81,20 +89,21 @@ An input stays in force until the seat gets another one. Forward is -Z and up is
 
 Everything is little-endian, and every field below is four bytes unless it says otherwise.
 
-### Exact snapshot, version 1
+### Exact snapshot, version 2
 
-28 + 1480 + 36 x shots bytes, at most 19,940.
+28 + 1560 + 40 x shots bytes, at most 22,068.
 
 | Offset | Field |
 | --- | --- |
 | 0 | `BSIM` |
-| 4 | version, 1 |
-| 8 | random generator state, u64 |
-| 16 | tick |
-| 20 | id of the next shot |
-| 24 | number of shots |
-| 28 | ten ships, 148 bytes each |
-| 1508 | shots, 36 bytes each |
+| 4 | version, 2 |
+| 8 | random generator state |
+| 12 | tick |
+| 16 | id of the next shot |
+| 20 | number of shots |
+| 24 | hash of the arena, 0 for open space |
+| 28 | ten ships, 156 bytes each |
+| 1588 | shots, 40 bytes each |
 
 A ship, by byte offset:
 
@@ -102,17 +111,37 @@ A ship, by byte offset:
 | --- | --- |
 | 0, 12, 28, 40 | position (3 x f32), rotation (x, y, z, w), velocity (3), turn rates (3) |
 | 52, 56, 60, 64, 68 | throttle, energy, shield, hull, heat (f32) |
-| 72, 76, 80, 84 | class, alive, boosting, overheated (u32) |
-| 88, 92, 96, 100 | steps left: shield delay, gun, dodge roll, dodge cooldown |
-| 104, 108, 112 | dodge direction, dodge held, next gun |
-| 116, 120, 124 | steps to respawn, kills, deaths |
-| 128, 132, 136, 140, 144 | pilot input: pitch, yaw, roll, throttle (f32), buttons (u32) |
+| 72, 76, 80, 84, 88 | class, alive, boosting, boost locked until the button is let go, overheated (u32) |
+| 92, 96, 100 | steps until: the shield refills, the guns are ready, the guns cool |
+| 104, 108, 112 | dodge roll: steps left, steps until the next, direction |
+| 116, 120, 124, 128 | next gun, steps to respawn, kills, deaths |
+| 132, 136, 140, 144, 148, 152 | pilot input: pitch, yaw, roll, throttle (f32), buttons, buttons of the step before (u32) |
 
-A shot: position at 0, velocity at 12, id at 24, owner seat at 28, steps left at 32.
+A shot: position at 0, velocity at 12, id at 24, owner seat at 28, steps left at 32, damage (f32) at 36.
 
 ### In memory
 
-A world is 19,936 bytes: generator state (u64) at 0, tick at 8, next shot id at 12, shot count at 16, a reserved word at 20, ships at 24, shots at 1504. Ships and shots have the same layout as in a snapshot.
+A world is 22,060 bytes: generator state at 0, tick at 4, next shot id at 8, shot count at 12, arena hash at 16, ships at 20, shots at 1580. Ships and shots have the same layout as in a snapshot.
+
+### Arena data, version 1
+
+`encodeArena` in `js/arena.mjs` writes it from a plain object; `js/arena.d.mts` describes that object, and `js/ring-arena.mjs` is an example. Ships hit a solid as spheres, and shots as lines.
+
+| Part | Words | Fields |
+| --- | --- | --- |
+| Header | 6 | `BSAR`, version 1, number of solids (at most 256), 1 if there is ground (u32), soft and hard edge (f32) |
+| Spawns | 10 x 7 | position, rotation |
+| Solid | 12 | shape (u32), owner (u32, 0 or 1 for a team's flagship, else 0xffffffff), then ten f32 |
+| Ground | 4 + 18 | mirror, number of waves, craters, trenches (u32); centre, radius, highest relief, pole, u axis, v axis, trench floor half width, rim half width, depth, fade start, fade end |
+| Wave, crater, trench | 5, 4, 5 | as in `lib/bloodsim/ground.blood` |
+
+| Shape | Numbers |
+| --- | --- |
+| 1 ball | centre, radius |
+| 2 rod with round ends | end, end, radius |
+| 3 box | centre, rotation, half sizes |
+| 4 pipe | end, end, outer radius, inner radius (0 is solid) |
+| 5 piece of a ring | centre, ring radius, outer radius, inner radius, start angle, sweep, in a plane of constant Z |
 
 ### Network frame, version 1
 
@@ -164,11 +193,11 @@ The game's budget is 0.5 ms, but these numbers leave out bots, terrain and missi
 
 ## Why both builds agree
 
-- Only `+ - * /` and square root on `f32`, plus Blood's own sine and cosine, which are Blood code and not the system's maths library.
+- Only `+ - * /` and square root, plus Blood's own sine, cosine, arctangent and exponential, which are Blood code and not the system's maths library.
 - Blood does not merge a multiply and an add into one rounded operation (it passes `-ffp-contract=off`).
 - Clamping uses plain comparisons, since processors differ on the minimum of 0 and -0. NaN never gets in: inputs and snapshots are checked.
 
-The test `every target reaches the same hash` pins the SHA-256 of a 600-step match. CI runs it on Linux and Windows (x86-64) and macOS (arm64), unoptimised and optimised. `js/check.mjs` compares WebAssembly with native over four matches, the longest 36,000 steps.
+The test `every target reaches the same hash` pins the SHA-256 of two 600-step matches. CI runs it on Linux and Windows (x86-64) and macOS (arm64), unoptimised and optimised. `js/check.mjs` compares WebAssembly with native over five matches, in open space and in the sample arena, the longest 36,000 steps.
 
 ## Build, test, measure
 

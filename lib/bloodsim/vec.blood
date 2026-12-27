@@ -1,0 +1,51 @@
+/// Small vector and rotation helpers that use plain arithmetic only.
+namespace bloodsim
+
+/// Plain comparisons, so the result for -0 and NaN does not depend on the processor's own min and
+/// max instructions. NaN gives the bound nearest 0.
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x > hi { return hi }
+    if x > lo { return x }
+    if x <= lo { return lo }
+    0.0
+}
+
+priv fn larger(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn smaller(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+/// Takes one step off a countdown.
+priv fn tick_down(n: u32) -> u32 { if n > 0 { n - 1 } else { 0 } }
+
+/// Turns `v` by the unit quaternion `q`. `Quat.mul_vec3` normalises first, which costs a square
+/// root on every call.
+priv fn turned(q: math.Quat, v: math.Vec3) -> math.Vec3 {
+    let p = math.Vec3.new(q.x, q.y, q.z)
+    let t = p.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(p.cross(t))
+}
+
+/// `q` followed by a turn about the ship's own axes: `spin` is an axis times an angle.
+priv fn spun(q: math.Quat, spin: math.Vec3) -> math.Quat {
+    let angle = spin.length()
+    if angle < 0.000000001 { return q }
+    let (s, c) = std.f32.sin_cos(angle * 0.5)
+    let k = s / angle
+    q.mul(math.Quat.from_xyzw(spin.x * k, spin.y * k, spin.z * k, c)).normalize_or_identity()
+}
+
+/// Turns `q` in world space so that the unit vector `from` moves towards the unit vector `to`, by
+/// `most` radians or less.
+priv fn turned_toward(q: math.Quat, from: math.Vec3, to: math.Vec3, most: f32) -> math.Quat {
+    let axis = from.cross(to)
+    let s = axis.length()
+    let angle = smaller(most, std.f32.atan2(s, from.dot(to)))
+    if angle < 0.000001 { return q }
+    if s < 0.000001 {
+        // Exactly opposite: any axis at a right angle will do.
+        axis = if std.f32.abs(from.y) < 0.9 { math.Vec3.new(-from.z, 0.0, from.x) } else { math.Vec3.new(0.0, from.z, -from.y) }
+        s = axis.length()
+    }
+    let (half, c) = std.f32.sin_cos(angle * 0.5)
+    let k = half / s
+    math.Quat.from_xyzw(axis.x * k, axis.y * k, axis.z * k, c).mul(q).normalize_or_identity()
+}

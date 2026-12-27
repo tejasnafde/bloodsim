@@ -1,0 +1,80 @@
+/// The three ship classes and what sets them apart.
+namespace bloodsim
+
+/// The numbers of one ship class. Metres, seconds, radians; waits are in steps.
+@derive(Copy)
+pub struct Class {
+    /// Nose to tail.
+    pub long: f32
+    /// Radius of the collision sphere.
+    pub radius: f32
+    /// Full hull.
+    pub hull: f32
+    /// Full shield.
+    pub shield: f32
+    /// Shield points regained per second.
+    pub shield_refill: f32
+    /// Steps without a hit before the shield refills.
+    pub shield_wait: u32
+    /// Forward speed at zero throttle.
+    pub min_speed: f32
+    /// Forward speed at full throttle.
+    pub max_speed: f32
+    /// Forward speed while boosting.
+    pub boost_speed: f32
+    /// Speed gained or lost per second.
+    pub accel: f32
+    /// Best pitch rate.
+    pub pitch: f32
+    /// Best yaw rate.
+    pub yaw: f32
+    /// Roll rate.
+    pub roll: f32
+    /// How fast sideways drift dies, per second.
+    pub grip: f32
+    /// Share of the boost energy used per second.
+    pub boost_drain: f32
+    /// Share of the boost energy regained per second.
+    pub boost_refill: f32
+    /// Steps from the start of one dodge roll until the next can start.
+    pub evade_wait: u32
+    /// Damage of one laser shot.
+    pub laser: f32
+    /// Steps between two laser shots.
+    pub fire_wait: u32
+    /// Heat of one laser shot.
+    pub shot_heat: f32
+    /// Heat lost per second.
+    pub cooling: f32
+    /// The right gun in the ship's own space. The left one mirrors it.
+    pub gun: math.Vec3
+}
+
+/// The numbers for a class. An unknown class flies as a fighter.
+pub fn class_of(class: u32) -> Class {
+    if class == INTERCEPTOR {
+        return Class {
+            long: 13.0, radius: 8.0, hull: 75.0, shield: 65.0, shield_refill: 16.0, shield_wait: 240
+            min_speed: 75.0, max_speed: 215.0, boost_speed: 390.0, accel: 150.0
+            pitch: 1.75, yaw: 1.3, roll: 3.6, grip: 4.6
+            boost_drain: 0.26, boost_refill: 0.13, evade_wait: 210
+            laser: 7.0, fire_wait: 7, shot_heat: 0.036, cooling: 0.42, gun: math.Vec3 { x: 3.2, y: -0.4, z: -6.0 }
+        }
+    }
+    if class == BOMBER {
+        return Class {
+            long: 23.0, radius: 13.0, hull: 180.0, shield: 120.0, shield_refill: 15.0, shield_wait: 300
+            min_speed: 55.0, max_speed: 155.0, boost_speed: 265.0, accel: 90.0
+            pitch: 1.12, yaw: 0.86, roll: 2.3, grip: 3.2
+            boost_drain: 0.22, boost_refill: 0.1, evade_wait: 330
+            laser: 13.0, fire_wait: 12, shot_heat: 0.055, cooling: 0.34, gun: math.Vec3 { x: 5.5, y: -1.0, z: -9.0 }
+        }
+    }
+    Class {
+        long: 16.0, radius: 9.5, hull: 110.0, shield: 85.0, shield_refill: 16.0, shield_wait: 270
+        min_speed: 65.0, max_speed: 185.0, boost_speed: 330.0, accel: 125.0
+        pitch: 1.5, yaw: 1.12, roll: 3.1, grip: 4.0
+        boost_drain: 0.24, boost_refill: 0.11, evade_wait: 240
+        laser: 9.0, fire_wait: 9, shot_heat: 0.04, cooling: 0.38, gun: math.Vec3 { x: 4.5, y: 0.0, z: -6.0 }
+    }
+}

@@ -1,105 +1,124 @@
 /// Lasers, damage, and ships that touch.
 namespace bloodsim
 
-/// Speed of a laser shot on top of the ship's own, metres per second.
-pub const SHOT_SPEED: f32 = 900.0
-/// Steps a shot lives.
-pub const SHOT_LIFE: u32 = 90
-/// Steps between two shots of one ship.
-pub const FIRE_WAIT: u32 = 6
-/// Heat of one shot. At heat 1 the guns lock out until they have cooled.
-pub const SHOT_HEAT: f32 = 0.055
+/// Speed of a laser shot, metres per second, whatever the ship's own speed. To hit a target, aim at
+/// its position plus its velocity times distance / SHOT_SPEED.
+pub const SHOT_SPEED: f32 = 1150.0
+/// Steps a laser shot lives: it reaches about 1,500 m.
+pub const SHOT_LIFE: u32 = 79
 
-// Shots stray by up to this much, as a share of their speed.
-priv const SPREAD: f32 = 0.003
-// Damage for each metre per second at which two ships close in on each other.
-priv const RAM_DAMAGE: f32 = 0.2
+// The two guns meet this far ahead.
+priv const CONVERGE: f32 = 700.0
+// Guns that overheated come back at this heat.
+priv const HEAT_READY: f32 = 0.35
+// Steps after a shot before the guns cool.
+priv const COOL_WAIT: u32 = 14
+// A laser hits a ship this much wider than it is.
+priv const LASER_PAD: f32 = 1.5
+// Ships that meet slower than this only push each other.
+priv const RAM_SPEED: f32 = 15.0
+priv const RAM_DAMAGE: f32 = 0.3
+priv const RAM_MOST: f32 = 100.0
 
-/// Fires a ship's next gun if the trigger is held and the guns allow it.
-priv fn fire(mut w: World, seat: u64) {
+/// Recovers shield and heat, then fires if the trigger is held.
+priv fn work_guns(mut w: World, seat: u64) {
     let s = w.ships[seat]
-    if (s.buttons & FIRE) == 0 || s.fire_wait > 0 || s.overheated == 1 || w.shot_count.to_u64() >= MAX_SHOTS { return }
-    let stray = math.Vec3.new(random(mut w) * SPREAD, random(mut w) * SPREAD, -1.0)
-    let muzzle = math.Vec3.new(if s.gun == 1 { 3.5 } else { -3.5 }, -0.5, -6.0)
-    w.shots[w.shot_count.to_u64()] = Shot {
-        pos: s.pos.add(s.rot.mul_vec3(muzzle))
-        vel: s.vel.add(s.rot.mul_vec3(stray).scale(SHOT_SPEED))
-        id: w.next_shot
-        owner: seat.to_u32()
-        life: SHOT_LIFE
+    let class = class_of(s.class)
+    s.shield_wait = tick_down(s.shield_wait)
+    if s.shield_wait == 0 { s.shield = smaller(class.shield, s.shield + class.shield_refill * DT) }
+    s.cool_wait = tick_down(s.cool_wait)
+    if s.cool_wait == 0 { s.heat = larger(0.0, s.heat - class.cooling * DT) }
+    if s.overheated == 1 && s.heat <= HEAT_READY { s.overheated = 0 }
+    s.fire_wait = tick_down(s.fire_wait)
+
+    if (s.buttons & FIRE) != 0 && s.overheated == 0 && s.fire_wait == 0 && w.shot_count.to_u64() < MAX_SHOTS {
+        let gun = turned(s.rot, math.Vec3.new(if s.gun == 1 { class.gun.x } else { -class.gun.x }, class.gun.y, class.gun.z))
+        let aim = s.forward().scale(CONVERGE).sub(gun).normalize_or_zero()
+        add_shot(mut w, Shot { pos: s.pos.add(gun), vel: aim.scale(SHOT_SPEED), owner: seat.to_u32(), life: SHOT_LIFE, damage: class.laser })
+        s.gun = 1 - s.gun
+        s.fire_wait = class.fire_wait
+        s.cool_wait = COOL_WAIT
+        s.heat = smaller(1.0, s.heat + class.shot_heat)
+        if s.heat >= 1.0 { s.overheated = 1 }
     }
+    w.ships[seat] = s
+}
+
+/// Puts a shot into the world and gives it its id. The caller has checked that there is room.
+priv fn add_shot(mut w: World, shot: Shot) {
+    let at = w.shot_count.to_u64()
+    w.shots[at] = shot
+    w.shots[at].id = w.next_shot
     w.shot_count = w.shot_count + 1
     w.next_shot = w.next_shot.wrapping_add(1)
-    w.ships[seat].gun = 1 - s.gun
-    w.ships[seat].fire_wait = FIRE_WAIT
-    w.ships[seat].heat = clamp(s.heat + SHOT_HEAT, 0.0, 1.0)
-    if w.ships[seat].heat >= 1.0 { w.ships[seat].overheated = 1 }
 }
 
-/// Moves every shot, and lands those whose path crosses an enemy ship's path in this step.
-/// `before` is where each ship was when the step began.
-priv fn move_shots(mut w: World, before: [math.Vec3; 10]) {
-    let i: u64 = 0
-    while i < w.shot_count.to_u64() {
+/// Moves every shot, and lands those that meet an enemy ship or something solid in this step.
+priv fn move_shots(mut w: World, a: Arena) {
+    let kept: u64 = 0
+    for i in 0u64..w.shot_count.to_u64() {
         let shot = w.shots[i]
-        let end = shot.pos.add(shot.vel.scale(DT))
-        let hit = w.first_hit(shot, end, before)
-        if hit < SEATS {
-            let damage = class_of(w.ships[shot.owner.to_u64()].class).damage
-            if w.hurt(hit, damage) { w.ships[shot.owner.to_u64()].kills = w.ships[shot.owner.to_u64()].kills + 1 }
-        }
-        if hit < SEATS || shot.life <= 1 {
-            // The last shot takes this place and is moved next.
-            w.shot_count = w.shot_count - 1
-            w.shots[i] = w.shots[w.shot_count.to_u64()]
-        } else {
-            w.shots[i].pos = end
-            w.shots[i].life = shot.life - 1
-            i = i + 1
-        }
-    }
-}
-
-/// The enemy seat a shot reaches first in this step, or `SEATS` for none.
-priv fn World.first_hit(w: World, shot: Shot, end: math.Vec3, before: [math.Vec3; 10]) -> u64 {
-    let from: u64 = if team_of(shot.owner.to_u64()) == 0 { TEAM_SEATS } else { 0 }
-    let best = SEATS
-    let best_at: f32 = 2.0
-    for seat in from..from + TEAM_SEATS {
-        if w.ships[seat].alive == 1 {
-            // Seen from the ship, the shot starts at `a` and moves by `d`.
-            let a = shot.pos.sub(before[seat])
-            let d = end.sub(w.ships[seat].pos).sub(a)
-            let radius = class_of(w.ships[seat].class).radius
-            let at = clamp(-(a.dot(d)) / (d.length_sq() + 0.000001), 0.0, 1.0)
-            if a.add(d.scale(at)).length_sq() <= radius * radius && at < best_at {
-                best = seat
-                best_at = at
+        let path = shot.vel.scale(DT)
+        let t: f32 = 2.0
+        let hit = SEATS
+        let enemies: u64 = if team_of(shot.owner.to_u64()) == 0 { TEAM_SEATS } else { 0 }
+        for seat in enemies..enemies + TEAM_SEATS {
+            if w.ships[seat].alive == 1 {
+                let at = sphere_hit(shot.pos, path, w.ships[seat].pos, class_of(w.ships[seat].class).radius + LASER_PAD)
+                if at < t { t = at; hit = seat }
             }
         }
+        let wall = a.segment_hit(shot.pos, path)
+        if wall < t {
+            // Solid things stop a shot.
+        } else if hit < SEATS {
+            if hurt(mut w, hit, shot.damage) { w.ships[shot.owner.to_u64()].kills = w.ships[shot.owner.to_u64()].kills + 1 }
+        } else if shot.life > 1 {
+            shot.pos = shot.pos.add(path)
+            shot.life = shot.life - 1
+            w.shots[kept] = shot
+            kept = kept + 1
+        }
     }
-    best
+    w.shot_count = kept.to_u32()
 }
 
-/// Pushes touching ships apart and damages both by how fast they met.
+/// Where the path from `p` to `p + d` enters a sphere: 0 to 1, or 2 when it misses.
+priv fn sphere_hit(p: math.Vec3, d: math.Vec3, mid: math.Vec3, radius: f32) -> f32 {
+    let m = p.sub(mid)
+    let outside = m.length_sq() - radius * radius
+    if outside <= 0.0 { return 0.0 }
+    let b = m.dot(d)
+    if b >= 0.0 { return 2.0 }
+    let long_sq = d.length_sq()
+    let disc = b * b - long_sq * outside
+    if disc < 0.0 { return 2.0 }
+    let t = (-b - std.f32.sqrt(disc)) / long_sq
+    if t <= 1.0 { t } else { 2.0 }
+}
+
+/// Pushes touching ships apart. Enemies that meet fast damage each other.
 priv fn collide_ships(mut w: World) {
     for i in 0u64..SEATS {
         for j in i + 1..SEATS {
             if w.ships[i].alive == 1 && w.ships[j].alive == 1 {
                 let reach = class_of(w.ships[i].class).radius + class_of(w.ships[j].class).radius
-                let gap = w.ships[j].pos.sub(w.ships[i].pos)
+                let gap = w.ships[i].pos.sub(w.ships[j].pos)
                 let apart_sq = gap.length_sq()
                 if apart_sq < reach * reach {
                     let apart = std.f32.sqrt(apart_sq)
-                    // Two ships in exactly the same place part along X.
-                    let away = if apart > 0.001 { gap.scale(1.0 / apart) } else { math.Vec3.X }
+                    // Two ships in exactly the same place part along Y.
+                    let away = if apart > 0.01 { gap.scale(1.0 / apart) } else { math.Vec3.Y }
                     let shove = away.scale((reach - apart) * 0.5)
-                    let closing = w.ships[i].vel.sub(w.ships[j].vel).dot(away)
-                    w.ships[i].pos = w.ships[i].pos.sub(shove)
-                    w.ships[j].pos = w.ships[j].pos.add(shove)
-                    if closing > 0.0 {
-                        let _ = w.hurt(i, closing * RAM_DAMAGE)
-                        let _ = w.hurt(j, closing * RAM_DAMAGE)
+                    w.ships[i].pos = w.ships[i].pos.add(shove)
+                    w.ships[j].pos = w.ships[j].pos.sub(shove)
+                    let speed = larger(0.0, -(w.ships[i].vel.sub(w.ships[j].vel).dot(away)))
+                    let _ = bounce(mut w.ships[i], away, 0.2)
+                    let _ = bounce(mut w.ships[j], away.neg(), 0.2)
+                    if speed >= RAM_SPEED && team_of(i) != team_of(j) {
+                        let damage = smaller(RAM_MOST, speed * RAM_DAMAGE)
+                        let _ = hurt(mut w, i, damage)
+                        let _ = hurt(mut w, j, damage)
                     }
                 }
             }
@@ -108,17 +127,13 @@ priv fn collide_ships(mut w: World) {
 }
 
 /// Takes damage off the shield, then the hull. Returns true when it destroys the ship.
-priv fn World.hurt(mut w: World, seat: u64, damage: f32) -> bool {
-    let through = damage - w.ships[seat].shield
-    w.ships[seat].shield_wait = SHIELD_WAIT
-    if through <= 0.0 {
-        w.ships[seat].shield = w.ships[seat].shield - damage
-        return false
-    }
-    w.ships[seat].shield = 0.0
-    w.ships[seat].hull = w.ships[seat].hull - through
+priv fn hurt(mut w: World, seat: u64, damage: f32) -> bool {
+    if w.ships[seat].alive == 0 { return false }
+    let soaked = smaller(w.ships[seat].shield, damage)
+    w.ships[seat].shield_wait = class_of(w.ships[seat].class).shield_wait
+    w.ships[seat].shield = w.ships[seat].shield - soaked
+    w.ships[seat].hull = larger(0.0, w.ships[seat].hull - (damage - soaked))
     if w.ships[seat].hull > 0.0 { return false }
-    w.ships[seat].hull = 0.0
     w.ships[seat].alive = 0
     w.ships[seat].boosting = 0
     w.ships[seat].respawn = RESPAWN_TICKS

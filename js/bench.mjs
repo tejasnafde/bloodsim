@@ -23,7 +23,7 @@ function time(work) {
 let inputs = [];
 const plan = () => {
   inputs = Array.from({ length: SEATS }, (_, seat) => {
-    const cmd = scriptInput(sim.tick, seat);
+    const cmd = scriptInput(7, sim.tick, seat);
     cmd.buttons &= BUTTONS.boost | BUTTONS.brake;
     return cmd;
   });

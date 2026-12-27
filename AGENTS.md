@@ -21,7 +21,8 @@ Blood is pre-alpha and changes fast. Trust `blood guide <topic>` and the compile
 
 - **Keep it deterministic.** No clock, no system maths functions, no `std.f32.min` or `max` in the simulation (use `clamp`), no iteration over hash maps. Random numbers come only from `random(mut w)`, and the order of its calls is part of the format.
 - **Any change to the flight rules changes the pinned hash.** Raise `SNAPSHOT_VERSION`, then update the hash in `bloodsim_tests.blood`. If the hash changed and you did not mean it to, you broke something.
-- **A new `Ship`, `Shot` or `World` field** must also go into `put_ship`/`get_ship` (or the shot pair), the size constants, the offsets in `js/bloodsim.mjs`, and the tables in the README. Keep fields four bytes wide so there is no padding. Raise `bs_abi_version` and `ABI_VERSION` too.
+- **A new `Ship`, `Shot` or `World` field** must also go into `put_ship`/`get_ship` (or the shot pair), the size constants, the field lists in `js/bloodsim.mjs`, and the tables in the README. Keep fields four bytes wide so there is no padding. Raise `bs_abi_version` and `ABI_VERSION` too.
+- **The sample arena is generated.** Edit `js/ring-arena.mjs`, run `node js/write-sample.mjs`, then update the pinned hash.
 - **`script_input` exists twice**, in `lib/bloodsim/script.blood` and `js/script.mjs`. Change both.
 - `restore` and `net_decode` read bytes from other players. Check every value before it reaches the world.
 - A step must not allocate. A test checks it.
@@ -37,4 +38,5 @@ Blood is pre-alpha and changes fast. Trust `blood guide <topic>` and the compile
 - Apple's Clang can compile wasm32, but Xcode has no `wasm-ld`. Set `BLOOD_WASM_LD` if the script does not find one.
 - `wasm-ld` must not be much older than Clang, or the link fails with `Invalid record`. Blood hands it LLVM bitcode.
 - `Quat.integrate` takes the turn rate in world axes. Ship rates are in the ship's axes, so rotate them first.
-- `Quat.mul_vec3` normalises the quaternion on every call. That is safe but not free.
+- `Quat.mul_vec3` normalises the quaternion on every call. That is safe but not free, so the library has its own `turned`.
+- Private free functions share one namespace with the tests: a test helper cannot reuse a name from the library.

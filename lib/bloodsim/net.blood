@@ -112,6 +112,7 @@ pub fn World.net_decode(mut w: World, data: [u8]) fails { std.Malformed } {
         s.id = get_bits(data, mut at, 2)
         s.owner = get_bits(data, mut at, 1)
         s.life = get_bits(data, mut at, 1)
+        s.damage = class_of(w.ships[s.owner.to_u64()].class).laser
         s.pos = get_position(data, mut at)
         s.vel = get_speed(data, mut at)
         w.shots[i] = s

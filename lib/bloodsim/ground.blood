@@ -1,0 +1,207 @@
+/// Curved ground: a globe with soft waves, craters and trenches on the side that faces the arena.
+/// The relief is computed from a few numbers, so it costs no memory and is the same on every target.
+namespace bloodsim
+
+/// Most waves in a ground.
+pub const MAX_WAVES: u64 = 4
+/// Most craters in a ground.
+pub const MAX_CRATERS: u64 = 32
+/// Most trenches in a ground.
+pub const MAX_TRENCHES: u64 = 4
+
+/// Adds `height * sin(u * ku + pu) * sin(v * kv + pv)`.
+@repr(C)
+@derive(Copy)
+pub struct Wave {
+    /// Metres from the middle to the top.
+    pub height: f32 = 0.0
+    /// Radians per metre along u.
+    pub ku: f32 = 0.0
+    /// Phase along u.
+    pub pu: f32 = 0.0
+    /// Radians per metre along v.
+    pub kv: f32 = 0.0
+    /// Phase along v.
+    pub pv: f32 = 0.0
+}
+
+/// A round bowl with a raised rim.
+@repr(C)
+@derive(Copy)
+pub struct Crater {
+    /// Middle.
+    pub u: f32 = 0.0
+    /// Middle.
+    pub v: f32 = 0.0
+    /// Radius of the rim in metres.
+    pub radius: f32 = 1.0
+    /// Depth of the bowl in metres. The rim stands 0.3 of this high.
+    pub depth: f32 = 0.0
+}
+
+/// The middle line of a trench: `base + bend * sin(x * k + phase)`, where x runs along v, or along
+/// u when `along_u` is 1.
+@repr(C)
+@derive(Copy)
+pub struct Trench {
+    /// 0 if it runs along v, 1 if along u.
+    pub along_u: u32 = 0
+    /// Where the line is without its bends, in metres.
+    pub base: f32 = 0.0
+    /// How far it bends to each side.
+    pub bend: f32 = 0.0
+    /// Radians per metre.
+    pub k: f32 = 0.0
+    /// Phase.
+    pub phase: f32 = 0.0
+}
+
+/// A globe. (u, v) are metres along its surface from the pole, the point that faces the arena.
+@repr(C)
+@derive(Copy)
+pub struct Ground {
+    /// 1 if there is ground.
+    pub present: u32 = 0
+    /// 1 to mirror craters and trenches across v = 0.
+    pub mirror: u32 = 0
+    /// How many entries of `waves` are in use.
+    pub wave_count: u32 = 0
+    /// How many entries of `craters` are in use.
+    pub crater_count: u32 = 0
+    /// How many entries of `trenches` are in use.
+    pub trench_count: u32 = 0
+    /// Middle of the globe.
+    pub mid: math.Vec3 = math.Vec3.ZERO
+    /// Radius before any relief.
+    pub radius: f32 = 1.0
+    /// No ground is higher than this above `radius`.
+    pub top: f32 = 0.0
+    /// Unit vector from the middle to the pole.
+    pub pole: math.Vec3 = math.Vec3.Y
+    /// Unit vector along u.
+    pub u: math.Vec3 = math.Vec3.X
+    /// Unit vector along v.
+    pub v: math.Vec3 = math.Vec3.Z
+    /// Half the width of the flat floor of every trench.
+    pub floor_half: f32 = 1.0
+    /// Half the width of every trench at the top of its walls.
+    pub rim_half: f32 = 2.0
+    /// Depth of every trench.
+    pub trench_depth: f32 = 0.0
+    /// Distance from the pole at which trenches start to get shallower.
+    pub fade_start: f32 = 1.0
+    /// Distance from the pole at which trenches have gone.
+    pub fade_end: f32 = 2.0
+    /// Soft waves.
+    pub waves: [Wave; 4]
+    /// Craters.
+    pub craters: [Crater; 32]
+    /// Trenches.
+    pub trenches: [Trench; 4]
+}
+
+/// No ground at all.
+pub fn Ground.none() -> Ground { Ground { waves: [Wave {}; 4], craters: [Crater {}; 32], trenches: [Trench {}; 4] } }
+
+/// Metres sideways from a surface point to the nearest trench line, measured along one axis.
+pub fn Ground.trench_offset(g: Ground, u: f32, v: f32) -> f32 {
+    let side = if g.mirror == 1 { std.f32.abs(v) } else { v }
+    let best = FAR
+    for i in 0u64..g.trench_count.to_u64() {
+        let t = g.trenches[i]
+        let off = if t.along_u == 1 {
+            side - (t.base + t.bend * std.f32.sin(u * t.k + t.phase))
+        } else {
+            u - (t.base + t.bend * std.f32.sin(v * t.k + t.phase))
+        }
+        best = smaller(best, std.f32.abs(off))
+    }
+    best
+}
+
+/// Metres of ground above `radius` at a surface point.
+pub fn Ground.height(g: Ground, u: f32, v: f32) -> f32 {
+    let h: f32 = 0.0
+    for i in 0u64..g.wave_count.to_u64() {
+        let w = g.waves[i]
+        h = h + w.height * std.f32.sin(u * w.ku + w.pu) * std.f32.sin(v * w.kv + w.pv)
+    }
+    let side = if g.mirror == 1 { std.f32.abs(v) } else { v }
+    for i in 0u64..g.crater_count.to_u64() {
+        let c = g.craters[i]
+        let du = u - c.u
+        let dv = side - c.v
+        let q2 = (du * du + dv * dv) / (c.radius * c.radius)
+        // The rim ends at 1.25 radii.
+        if q2 < 1.5625 {
+            if q2 < 1.0 { h = h - c.depth * (1.0 - q2) }
+            let rim = (std.f32.sqrt(q2) - 1.0) * 4.0
+            h = h + c.depth * 0.3 * larger(0.0, 1.0 - rim * rim)
+        }
+    }
+    let fade = 1.0 - smooth((flat_length(u, v) - g.fade_start) / (g.fade_end - g.fade_start))
+    if g.trench_count > 0 && fade > 0.0 {
+        h = h - g.trench_depth * fade * smooth((g.rim_half - g.trench_offset(u, v)) / (g.rim_half - g.floor_half))
+    }
+    h
+}
+
+priv fn smooth(t: f32) -> f32 {
+    let x = clamp(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A distance to the ground that is never too long by much: `REACH` at most, negative below ground.
+pub fn Ground.distance(g: Ground, p: math.Vec3) -> f32 {
+    if g.present == 0 { return REACH }
+    let d = p.sub(g.mid)
+    let far_sq = d.length_sq()
+    let near = g.radius + g.top + REACH
+    if far_sq > near * near { return REACH }
+    let far = std.f32.sqrt(far_sq)
+    let above = far - g.radius
+    // The relief is on the side of the pole. The other half is a plain globe.
+    if far < 1.0 || d.dot(g.pole) < 0.0 { return above }
+    let k = g.radius / far
+    let u = d.dot(g.u) * k
+    let v = d.dot(g.v) * k
+    let gap = above - g.height(u, v)
+    // Straight down is not the shortest way to a slope, so call it a little nearer.
+    if g.trench_count == 0 || gap <= 0.0 { return gap * 0.9 }
+    let off = g.trench_offset(u, v)
+    if off > g.rim_half + REACH { return gap * 0.9 }
+    // Down in a trench the wall is often nearer than the floor.
+    let rise = (g.rim_half - g.floor_half) / g.trench_depth
+    let wall = g.floor_half + (above + g.trench_depth) * rise - off
+    larger(gap * 0.35, smaller(gap * 0.9, wall * 0.75))
+}
+
+priv fn get_ground(mut r: std.bytes.Reader) -> Ground fails { std.Malformed } {
+    let g = Ground.none()
+    g.present = 1
+    g.mirror = word_to(mut r, 1)?
+    g.wave_count = word_to(mut r, MAX_WAVES.to_u32())?
+    g.crater_count = word_to(mut r, MAX_CRATERS.to_u32())?
+    g.trench_count = word_to(mut r, MAX_TRENCHES.to_u32())?
+    g.mid = get_vec3(mut r, FAR)?
+    g.radius = real(mut r, 1.0, FAR)?
+    g.top = real(mut r, 0.0, FAR)?
+    g.pole = get_vec3(mut r, 1.01)?
+    g.u = get_vec3(mut r, 1.01)?
+    g.v = get_vec3(mut r, 1.01)?
+    g.floor_half = real(mut r, 0.0, FAR)?
+    g.rim_half = real(mut r, g.floor_half + 0.001, FAR)?
+    g.trench_depth = real(mut r, 0.001, FAR)?
+    g.fade_start = real(mut r, 0.0, FAR)?
+    g.fade_end = real(mut r, g.fade_start + 0.001, FAR)?
+    for i in 0u64..g.wave_count.to_u64() {
+        g.waves[i] = Wave { height: real(mut r, -FAR, FAR)?, ku: real(mut r, -10.0, 10.0)?, pu: real(mut r, -10.0, 10.0)?, kv: real(mut r, -10.0, 10.0)?, pv: real(mut r, -10.0, 10.0)? }
+    }
+    for i in 0u64..g.crater_count.to_u64() {
+        g.craters[i] = Crater { u: real(mut r, -FAR, FAR)?, v: real(mut r, -FAR, FAR)?, radius: real(mut r, 0.001, FAR)?, depth: real(mut r, -FAR, FAR)? }
+    }
+    for i in 0u64..g.trench_count.to_u64() {
+        g.trenches[i] = Trench { along_u: word_to(mut r, 1)?, base: real(mut r, -FAR, FAR)?, bend: real(mut r, -FAR, FAR)?, k: real(mut r, -10.0, 10.0)?, phase: real(mut r, -10.0, 10.0)? }
+    }
+    g
+}

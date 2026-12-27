@@ -45,8 +45,19 @@ export interface SimShot {
   ownerId: number;
 }
 
+/** The static world. Any number of matches can share one. Dispose of it after the last of them. */
+export declare class BloodArena {
+  /** `bytes` come from `encodeArena`. Without them it is an open arena. Throws on bad bytes. */
+  constructor(exports: WebAssembly.Exports, bytes?: Uint8Array);
+  /** Address in linear memory, for calls to the raw exports. */
+  readonly pointer: number;
+  /** Metres to the nearest solid thing, 100 at most, negative inside one. */
+  distance(point: readonly [number, number, number]): number;
+  dispose(): void;
+}
+
 export declare class BloodSim {
-  constructor(exports: WebAssembly.Exports, seed: number);
+  constructor(exports: WebAssembly.Exports, seed: number, arena: BloodArena);
   readonly tick: number;
   readonly shotCount: number;
   reset(seed: number): void;
@@ -65,4 +76,9 @@ export declare class BloodSim {
 
 export declare function loadBloodSim(
   source: BufferSource | WebAssembly.Module | Response | Promise<Response>,
-): Promise<{ exports: WebAssembly.Exports; create(seed: number): BloodSim }>;
+): Promise<{
+  exports: WebAssembly.Exports;
+  loadArena(bytes: Uint8Array): BloodArena;
+  /** Without an arena the match is in open space. */
+  create(seed: number, arena?: BloodArena): BloodSim;
+}>;

@@ -1,0 +1,154 @@
+/// Solid shapes, each with its signed distance: negative inside, positive outside.
+namespace bloodsim
+
+/// `Solid.shape` value: a ball.
+pub const SPHERE: u32 = 1
+/// `Solid.shape` value: a rod with round ends.
+pub const CAPSULE: u32 = 2
+/// `Solid.shape` value: a box at any angle.
+pub const BOX: u32 = 3
+/// `Solid.shape` value: a straight pipe with flat ends, or a solid cylinder.
+pub const TUBE: u32 = 4
+/// `Solid.shape` value: a piece of a ring in a plane of constant Z, solid or a curved pipe.
+pub const ARC: u32 = 5
+
+/// One solid shape, prepared for fast distance queries.
+@repr(C)
+@derive(Copy)
+pub struct Solid {
+    /// `SPHERE`, `CAPSULE`, `BOX`, `TUBE` or `ARC`. 0 is an unused entry.
+    pub shape: u32 = 0
+    /// The flagship it is part of, or `NONE`.
+    pub owner: u32 = 0xffff_ffff
+    /// Middle of the shape, or of the whole ring for an arc.
+    pub mid: math.Vec3 = math.Vec3.ZERO
+    /// Radius around `mid` that holds all of it.
+    pub bound: f32 = 0.0
+    // Box: its axes. Capsule and tube: x is the unit direction. Arc: x points at the middle of the
+    // piece, y is the cosine, sine and size of half its sweep.
+    priv x: math.Vec3 = math.Vec3.ZERO
+    priv y: math.Vec3 = math.Vec3.ZERO
+    priv z: math.Vec3 = math.Vec3.ZERO
+    // Sphere: radius. Capsule: half length, radius. Box: half sides. Tube: half length, outer and
+    // inner radius. Arc: ring radius, outer and inner radius.
+    priv size: math.Vec3 = math.Vec3.ZERO
+}
+
+/// A ball.
+pub fn Solid.sphere(mid: math.Vec3, radius: f32) -> Solid {
+    Solid { shape: SPHERE, mid, bound: radius, size: math.Vec3.new(radius, 0.0, 0.0) }
+}
+
+/// A rod from `a` to `b` with round ends of `radius`.
+pub fn Solid.capsule(a: math.Vec3, b: math.Vec3, radius: f32) -> Solid {
+    let half = b.sub(a).scale(0.5)
+    let long = half.length()
+    Solid { shape: CAPSULE, mid: a.add(half), bound: long + radius, x: half.normalize_or_zero(), size: math.Vec3.new(long, radius, 0.0) }
+}
+
+/// A box with `half` its size along each of its own axes.
+pub fn Solid.block(mid: math.Vec3, rot: math.Quat, half: math.Vec3) -> Solid {
+    Solid {
+        shape: BOX
+        mid
+        bound: half.length()
+        x: turned(rot, math.Vec3.X)
+        y: turned(rot, math.Vec3.Y)
+        z: turned(rot, math.Vec3.Z)
+        size: half
+    }
+}
+
+/// A pipe from `a` to `b` with open flat ends. An inner radius of 0 makes a solid cylinder.
+pub fn Solid.tube(a: math.Vec3, b: math.Vec3, outer: f32, inner: f32) -> Solid {
+    let half = b.sub(a).scale(0.5)
+    let long = half.length()
+    Solid { shape: TUBE, mid: a.add(half), bound: long + outer, x: half.normalize_or_zero(), size: math.Vec3.new(long, outer, inner) }
+}
+
+/// A piece of a ring around `mid` in a plane of constant Z, from `start` for `sweep` radians, from
+/// +X towards +Y. An inner radius above 0 makes a curved pipe with open ends.
+pub fn Solid.arc(mid: math.Vec3, ring: f32, outer: f32, inner: f32, start: f32, sweep: f32) -> Solid {
+    let half = sweep * 0.5
+    let (sm, cm) = std.f32.sin_cos(start + half)
+    let (se, ce) = std.f32.sin_cos(half)
+    Solid { shape: ARC, mid, bound: ring + outer, x: math.Vec3.new(cm, sm, 0.0), y: math.Vec3.new(ce, se, half), size: math.Vec3.new(ring, outer, inner) }
+}
+
+/// Metres from a point to the surface, negative inside.
+pub fn Solid.distance(s: Solid, p: math.Vec3) -> f32 {
+    let d = p.sub(s.mid)
+    if s.shape == SPHERE { return d.length() - s.size.x }
+    if s.shape == BOX {
+        let qx = std.f32.abs(d.dot(s.x)) - s.size.x
+        let qy = std.f32.abs(d.dot(s.y)) - s.size.y
+        let qz = std.f32.abs(d.dot(s.z)) - s.size.z
+        let most = larger(qx, larger(qy, qz))
+        if most <= 0.0 { return most }
+        return math.Vec3.new(larger(qx, 0.0), larger(qy, 0.0), larger(qz, 0.0)).length()
+    }
+    if s.shape == CAPSULE {
+        let t = clamp(d.dot(s.x), -s.size.x, s.size.x)
+        return d.sub(s.x.scale(t)).length() - s.size.y
+    }
+    if s.shape == TUBE {
+        let t = d.dot(s.x)
+        return pipe(std.f32.abs(t) - s.size.x, d.sub(s.x.scale(t)).length(), s.size.y, s.size.z)
+    }
+    if s.shape == ARC {
+        // Turn so that the middle of the piece is on +a, then fold its two halves together.
+        let a = d.x * s.x.x + d.y * s.x.y
+        let b = std.f32.abs(d.y * s.x.x - d.x * s.x.y)
+        let over = std.f32.atan2(b, a) - s.y.z
+        if over <= 0.0 {
+            return pipe(over * s.size.x, flat_length(flat_length(a, b) - s.size.x, d.z), s.size.y, s.size.z)
+        }
+        // Past the end: the end is the mouth of a straight pipe.
+        let past = b * s.y.x - a * s.y.y
+        let out = a * s.y.x + b * s.y.y - s.size.x
+        return pipe(past, flat_length(out, d.z), s.size.y, s.size.z)
+    }
+    REACH
+}
+
+priv fn flat_length(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+/// Distance to a pipe from `past`, how far beyond its end, and `off`, how far from its middle line.
+priv fn pipe(past: f32, off: f32, outer: f32, inner: f32) -> f32 {
+    let wall = if inner > 0.0 { larger(off - outer, inner - off) } else { off - outer }
+    if past <= 0.0 { return if wall <= 0.0 { larger(past, wall) } else { wall } }
+    if wall <= 0.0 { past } else { flat_length(past, wall) }
+}
+
+/// Reads a shape: its kind, its owner, then ten numbers of which each kind uses the first few.
+priv fn get_solid(mut r: std.bytes.Reader) -> Solid fails { std.Malformed } {
+    let shape = word_to(mut r, ARC)?
+    let owner = word(mut r)?
+    if owner != NONE && owner > 1 { fail std.Malformed { at: r.pos() } }
+    let n: [f32; 10] = [0.0; 10]
+    for i in 0u64..10 { n[i] = real(mut r, -FAR, FAR)? }
+    let a = math.Vec3.new(n[0], n[1], n[2])
+    let b = math.Vec3.new(n[3], n[4], n[5])
+    let good = false
+    let s = Solid {}
+    if shape == SPHERE {
+        good = n[3] > 0.0
+        s = Solid.sphere(a, n[3])
+    } else if shape == CAPSULE {
+        good = n[6] > 0.0 && a.distance(b) > 0.001
+        s = Solid.capsule(a, b, n[6])
+    } else if shape == BOX {
+        let rot = math.Quat.from_xyzw(n[3], n[4], n[5], n[6])
+        good = std.f32.abs(rot.length_sq() - 1.0) < 0.001 && n[7] > 0.0 && n[8] > 0.0 && n[9] > 0.0
+        s = Solid.block(a, rot, math.Vec3.new(n[7], n[8], n[9]))
+    } else if shape == TUBE {
+        good = n[7] >= 0.0 && n[6] > n[7] && a.distance(b) > 0.001
+        s = Solid.tube(a, b, n[6], n[7])
+    } else if shape == ARC {
+        good = n[5] >= 0.0 && n[4] > n[5] && n[3] > n[4] && n[6] >= -10.0 && n[6] <= 10.0 && n[7] > 0.0 && n[7] <= 6.2831855
+        s = Solid.arc(a, n[3], n[4], n[5], n[6], n[7])
+    }
+    if !good { fail std.Malformed { at: r.pos() } }
+    s.owner = owner
+    s
+}

@@ -1,12 +1,12 @@
 /// A fixed flight plan for checks: the same inputs on every target, made from whole numbers only.
 namespace bloodsim
 
-/// What a seat does at a tick of the check match. `js/script.mjs` holds the same function, so a
+/// What a seat does at a tick of check match number `plan`. `js/script.mjs` holds the same function, so a
 /// WebAssembly run can be compared with a native one.
 @overflow(wrap)
-pub fn script_input(tick: u32, seat: u32) -> Input {
+pub fn script_input(plan: u32, tick: u32, seat: u32) -> Input {
     // Hold each choice for 20 steps, a third of a second.
-    let h = (tick / 20) * 0x9e3779b1u32 + seat * 0x85ebca6bu32 + 1
+    let h = (tick / 20) * 0x9e3779b1u32 + seat * 0x85ebca6bu32 + plan * 0xc2b2ae35u32 + 1
     h = (h ^ (h >> 15)) * 0x2c1b3c6du32
     h = (h ^ (h >> 12)) * 0x297a2d39u32
     h = h ^ (h >> 15)
@@ -30,17 +30,17 @@ pub fn script_input(tick: u32, seat: u32) -> Input {
     }
 }
 
-/// Runs the check match for `steps` steps from where the world is.
-pub fn World.run_script(mut w: World, steps: u32) {
+/// Runs check match number `plan` for `steps` steps from where the world is.
+pub fn World.run_script(mut w: World, a: Arena, plan: u32, steps: u32) {
     for _ in 0u32..steps {
-        for seat in 0u64..SEATS { let _ = w.set_input(seat, script_input(w.tick, seat.to_u32())) }
-        w.step()
+        for seat in 0u64..SEATS { let _ = w.set_input(seat, script_input(plan, w.tick, seat.to_u32())) }
+        w.step(a)
     }
 }
 
 /// A world for timing: ten ships and `shots` shots that never hit and outlive any benchmark.
-pub fn World.timing_scene(seed: u32, shots: u32) -> World {
-    let w = World.new(seed)
+pub fn World.timing_scene(a: Arena, seed: u32, shots: u32) -> World {
+    let w = World.new(a, seed)
     for i in 0u64..std.num.min(shots.to_u64(), MAX_SHOTS) {
         // Far above the ships and climbing, so every shot is tested against every enemy forever.
         w.shots[i] = Shot {

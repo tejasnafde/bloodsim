@@ -1,0 +1,233 @@
+/// The static world: solid shapes, curved ground, start positions and an edge. It is data that the
+/// host loads once. Every world in a match reads the same arena, and no step changes it.
+namespace bloodsim
+
+/// First word of arena data: "BSAR" when read as bytes.
+pub const ARENA_MAGIC: u32 = 0x52415342
+/// Layout version of arena data.
+pub const ARENA_VERSION: u32 = 1
+/// Most solid shapes in an arena.
+pub const MAX_SOLIDS: u64 = 256
+/// `Solid.owner` of a shape that belongs to no flagship.
+pub const NONE: u32 = 0xffff_ffff
+/// `Arena.distance` is exact up to this many metres. Further from everything the answer is REACH.
+pub const REACH: f32 = 100.0
+
+// Cells along one side of the search grid, and in all of it.
+priv const GRID: u64 = 32
+priv const CELLS: u64 = 32768
+priv const MAX_ENTRIES: u64 = 16384
+// Furthest that arena data may place anything.
+priv const FAR: f32 = 1.0e6
+
+/// Where a seat starts. The ship leaves along its own forward direction.
+@repr(C)
+@derive(Copy)
+pub struct Spawn {
+    /// Position in metres.
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Orientation, a unit quaternion.
+    pub rot: math.Quat = math.Quat.IDENTITY
+}
+
+/// Loaded arena data. It has a fixed size and holds no pointers, like `World`.
+@repr(C)
+pub struct Arena {
+    /// A hash of the data it came from, or 0 for an open arena. Two peers with the same hash
+    /// collide with the same things.
+    pub hash: u32 = 0
+    /// How many entries of `solids` are in use.
+    pub solid_count: u32 = 0
+    /// Distance from the origin at which ships start to be turned back.
+    pub soft_edge: f32 = 5400.0
+    /// Distance from the origin at which the turn back is at full strength.
+    pub hard_edge: f32 = 6000.0
+    /// One start for each seat.
+    pub spawns: [Spawn; 10]
+    /// Curved ground, if there is any.
+    pub ground: Ground
+    /// Solid shapes, then unused entries.
+    pub solids: [Solid; 256]
+    // Cell n lists its solids in entries[starts[n]..starts[n + 1]].
+    priv starts: [u16; 32769]
+    priv entries: [u16; 16384]
+}
+
+/// An open arena: nothing solid, two lines of five that face each other 900 m apart.
+pub fn Arena.new() -> Arena {
+    let a = Arena { spawns: [Spawn {}; 10], ground: Ground.none(), solids: [Solid {}; 256], starts: [0; 32769], entries: [0; 16384] }
+    a.clear()
+    a
+}
+
+/// Makes this an open arena, whatever the memory held before.
+pub fn Arena.clear(mut a: Arena) {
+    a.hash = 0
+    a.solid_count = 0
+    a.soft_edge = 5400.0
+    a.hard_edge = 6000.0
+    a.ground = Ground.none()
+    for i in 0u64..MAX_SOLIDS { a.solids[i] = Solid {} }
+    for i in 0u64..CELLS + 1 { a.starts[i] = 0 }
+    for seat in 0u64..SEATS {
+        let first = team_of(seat) == 0
+        let slot = (seat % TEAM_SEATS).to_f32() - 2.0
+        a.spawns[seat] = Spawn {
+            // A little height difference, so the lines do not meet head on in one plane.
+            pos: math.Vec3.new(slot * 90.0, slot * (if first { 6.0 } else { -4.0 }), if first { 450.0 } else { -450.0 })
+            rot: if first { math.Quat.IDENTITY } else { math.Quat.from_xyzw(0.0, 1.0, 0.0, 0.0) }
+        }
+    }
+}
+
+/// Fills the arena from the bytes that `encodeArena` in `js/arena.mjs` writes. The layout is in the
+/// README. Data that makes no sense fails, and then this is an open arena.
+pub fn Arena.load(mut a: Arena, data: [u8]) fails { std.Malformed } {
+    a.clear()
+    errdefer a.clear()
+    let r = std.bytes.Reader.new(data)
+    if word(mut r)? != ARENA_MAGIC || word(mut r)? != ARENA_VERSION { fail std.Malformed { at: 0 } }
+    let solids = word_to(mut r, MAX_SOLIDS.to_u32())?
+    let has_ground = word_to(mut r, 1)?
+    a.soft_edge = real(mut r, 1.0, FAR)?
+    a.hard_edge = real(mut r, a.soft_edge + 1.0, FAR)?
+    for seat in 0u64..SEATS {
+        a.spawns[seat].pos = get_vec3(mut r, FAR)?
+        a.spawns[seat].rot = get_quat(mut r)?
+    }
+    for i in 0u64..solids.to_u64() { a.solids[i] = get_solid(mut r)? }
+    a.solid_count = solids
+    if has_ground == 1 { a.ground = get_ground(mut r)? }
+    if r.pos() != data.len() { fail std.Malformed { at: r.pos() } }
+    if !a.build_grid() { fail std.Malformed { at: data.len() } }
+    a.hash = hash_of(data)
+}
+
+/// FNV-1a. Never 0, which stands for the open arena.
+@overflow(wrap)
+priv fn hash_of(data: [u8]) -> u32 {
+    let h: u32 = 0x811c9dc5
+    for b in data { h = (h ^ b.to_u32()) * 0x01000193u32 }
+    if h == 0 { 1 } else { h }
+}
+
+/// Metres to the nearest solid thing, `REACH` at most, and negative inside one.
+pub fn Arena.distance(a: Arena, p: math.Vec3) -> f32 {
+    let best = smaller(REACH, a.ground.distance(p))
+    let cell = a.cell_of(p)
+    if cell >= CELLS { return best }
+    for e in a.starts[cell].to_u64()..a.starts[cell + 1].to_u64() {
+        best = smaller(best, a.solids[a.entries[e].to_u64()].distance(p))
+    }
+    best
+}
+
+/// The direction away from the nearest surface. Zero length far from everything.
+pub fn Arena.normal(a: Arena, p: math.Vec3) -> math.Vec3 {
+    let e: f32 = 0.5
+    math.Vec3.new(
+        a.distance(math.Vec3.new(p.x + e, p.y, p.z)) - a.distance(math.Vec3.new(p.x - e, p.y, p.z)),
+        a.distance(math.Vec3.new(p.x, p.y + e, p.z)) - a.distance(math.Vec3.new(p.x, p.y - e, p.z)),
+        a.distance(math.Vec3.new(p.x, p.y, p.z + e)) - a.distance(math.Vec3.new(p.x, p.y, p.z - e)),
+    ).normalize_or_zero()
+}
+
+/// Where the path from `from` to `from + d` enters something solid: 0 to 1, or 2 if it does not.
+pub fn Arena.segment_hit(a: Arena, from: math.Vec3, d: math.Vec3) -> f32 {
+    let length = d.length()
+    if length < 0.000001 { return 2.0 }
+    let t: f32 = 0.0
+    // Each turn moves 1 m or more, so a long path ends too.
+    while t <= length {
+        let f = t / length
+        let gap = a.distance(from.add(d.scale(f)))
+        if gap <= 0.2 { return f }
+        if gap > length - t { return 2.0 }
+        t = t + larger(gap, 1.0)
+    }
+    2.0
+}
+
+/// True when nothing solid stands between two points.
+pub fn Arena.clear_sight(a: Arena, from: math.Vec3, to: math.Vec3) -> bool {
+    let d = to.sub(from)
+    let length = d.length()
+    let t: f32 = 0.0
+    while t < length {
+        let gap = a.distance(from.add(d.scale(t / length)))
+        if gap < 1.0 { return false }
+        t = t + larger(gap, 4.0)
+    }
+    true
+}
+
+/// The `Solid.owner` of a solid within 3 m of a point, or `NONE`.
+pub fn Arena.owner_at(a: Arena, p: math.Vec3) -> u32 {
+    let cell = a.cell_of(p)
+    if cell >= CELLS { return NONE }
+    for e in a.starts[cell].to_u64()..a.starts[cell + 1].to_u64() {
+        let s = a.solids[a.entries[e].to_u64()]
+        if s.owner != NONE && s.distance(p) < 3.0 { return s.owner }
+    }
+    NONE
+}
+
+/// Half the side of the grid, a little past the hard edge.
+priv fn Arena.half_side(a: Arena) -> f32 { a.hard_edge * 1.05 }
+
+/// Index of the grid cell that holds a point, or CELLS outside of the grid.
+priv fn Arena.cell_of(a: Arena, p: math.Vec3) -> u64 {
+    let half = a.half_side()
+    // Written so that NaN is outside.
+    if !(p.x > -half && p.x < half && p.y > -half && p.y < half && p.z > -half && p.z < half) { return CELLS }
+    let k = GRID.to_f32() / (half * 2.0)
+    (a.along((p.x + half) * k) * GRID + a.along((p.y + half) * k)) * GRID + a.along((p.z + half) * k)
+}
+
+/// A place along one side of the grid as a cell number, held inside the grid.
+priv fn Arena.along(a: Arena, x: f32) -> u64 { clamp(x, 0.0, 31.0).to_u64() }
+
+/// Lists every solid in each cell that it may come near. Returns false if there are too many.
+priv fn Arena.build_grid(mut a: Arena) -> bool {
+    let half = a.half_side()
+    let cell = half * 2.0 / GRID.to_f32()
+    // Half the diagonal of a cell. A solid further than this from the middle is REACH away from all of it.
+    let slack = cell * 0.8660255 + REACH
+    // Count, turn the counts into the end of each list, then fill the lists from the back.
+    for pass in 0u64..2 {
+        for i in 0u64..a.solid_count.to_u64() {
+            // Backwards, so that each list ends up in the order of the data.
+            let n = a.solid_count.to_u64() - 1 - i
+            let s = a.solids[n]
+            let e = s.bound + REACH
+            let k = 1.0 / cell
+            for x in a.along((s.mid.x - e + half) * k)..a.along((s.mid.x + e + half) * k) + 1 {
+                for y in a.along((s.mid.y - e + half) * k)..a.along((s.mid.y + e + half) * k) + 1 {
+                    for z in a.along((s.mid.z - e + half) * k)..a.along((s.mid.z + e + half) * k) + 1 {
+                        let mid = math.Vec3.new((x.to_f32() + 0.5) * cell - half, (y.to_f32() + 0.5) * cell - half, (z.to_f32() + 0.5) * cell - half)
+                        if s.distance(mid) <= slack {
+                            let at = (x * GRID + y) * GRID + z
+                            if pass == 0 {
+                                // 16 bits hold any count here: one cell lists a solid once.
+                                a.starts[at] = a.starts[at] + 1
+                            } else {
+                                a.starts[at] = a.starts[at] - 1
+                                a.entries[a.starts[at].to_u64()] = n.to_u16()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if pass == 0 {
+            let sum: u64 = 0
+            for at in 0u64..CELLS {
+                sum = sum + a.starts[at].to_u64()
+                if sum > MAX_ENTRIES { return false }
+                a.starts[at] = sum.to_u16()
+            }
+            a.starts[CELLS] = sum.to_u16()
+        }
+    }
+    true
+}

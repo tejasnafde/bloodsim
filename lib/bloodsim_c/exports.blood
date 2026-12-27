@@ -1,11 +1,12 @@
-/// The flat export surface. The caller owns all memory: ask `bs_world_size` for the size of a
-/// world, allocate that many bytes aligned to 8, call `bs_reset`, and pass the pointer from then on.
+/// The flat export surface. The caller owns all memory. Ask `bs_arena_size` for the size of an
+/// arena, allocate that many bytes aligned to 8, and call `bs_arena_load` or `bs_arena_clear`. Then
+/// do the same for a world with `bs_world_size` and `bs_reset`. Many worlds can share one arena.
 /// Buffers are a pointer and a length. A null pointer traps.
 namespace bloodsim_c
 
 /// Version of this function list and of the struct layout behind the pointer.
 @export("bs_abi_version")
-pub fn bs_abi_version() -> u32 { 1 }
+pub fn bs_abi_version() -> u32 { 2 }
 
 /// Bytes in a world.
 @export("bs_world_size")
@@ -19,14 +20,32 @@ pub fn bs_snapshot_max() -> u32 { bloodsim.SNAPSHOT_MAX.to_u32() }
 @export("bs_net_max")
 pub fn bs_net_max() -> u32 { bloodsim.NET_MAX.to_u32() }
 
+/// Bytes in an arena.
+@export("bs_arena_size")
+pub fn bs_arena_size() -> u32 { std.mem.size_of<bloodsim.Arena>().to_u32() }
+
+/// Makes an open arena. Call this or `bs_arena_load` before anything else touches the memory.
+@export("bs_arena_clear")
+pub fn bs_arena_clear(mut arena: bloodsim.Arena) { arena.clear() }
+
+/// Loads arena data. Returns 1, or 0 for bad bytes, and then it is an open arena.
+@export("bs_arena_load")
+pub fn bs_arena_load(mut arena: bloodsim.Arena, data: [u8]) -> u32 {
+    try { arena.load(data)?; 1 } catch { std.Malformed { .. } => 0 }
+}
+
+/// Metres from a point to the nearest solid thing, 100 at most, and negative inside one.
+@export("bs_arena_distance")
+pub fn bs_arena_distance(arena: bloodsim.Arena, x: f32, y: f32, z: f32) -> f32 { arena.distance(math.Vec3.new(x, y, z)) }
+
 /// Fills a world for a new match. Call it before anything else touches the memory.
 @export("bs_reset")
-pub fn bs_reset(mut world: bloodsim.World, seed: u32) { world.reset(seed) }
+pub fn bs_reset(mut world: bloodsim.World, arena: bloodsim.Arena, seed: u32) { world.reset(arena, seed) }
 
 /// Sets a seat's class and puts it back at its start. Returns 1, or 0 for a bad seat or class.
 @export("bs_set_class")
-pub fn bs_set_class(mut world: bloodsim.World, seat: u32, class: u32) -> u32 {
-    if world.set_class(seat.to_u64(), class) { 1 } else { 0 }
+pub fn bs_set_class(mut world: bloodsim.World, arena: bloodsim.Arena, seat: u32, class: u32) -> u32 {
+    if world.set_class(arena, seat.to_u64(), class) { 1 } else { 0 }
 }
 
 /// Sets the input a seat flies on until the next call. Returns 1, or 0 for a bad seat.
@@ -35,15 +54,15 @@ pub fn bs_set_input(mut world: bloodsim.World, seat: u32, pitch: f32, yaw: f32, 
     if world.set_input(seat.to_u64(), bloodsim.Input { pitch, yaw, roll, throttle, buttons }) { 1 } else { 0 }
 }
 
-/// Advances the match by 1/60 s.
+/// Advances the match by 1/60 s. Pass the arena that the world was reset with.
 @export("bs_step")
-pub fn bs_step(mut world: bloodsim.World) { world.step() }
+pub fn bs_step(mut world: bloodsim.World, arena: bloodsim.Arena) { world.step(arena) }
 
 /// Writes an exact snapshot. Returns the bytes written, or 0 if the buffer is too small.
 @export("bs_snapshot")
 pub fn bs_snapshot(world: bloodsim.World, mut out: [u8]) -> u32 { world.snapshot(mut out).to_u32() }
 
-/// Loads an exact snapshot. Returns 1, or 0 for bad bytes, and then the world is unchanged.
+/// Loads an exact snapshot of a match in the same arena. Returns 1, or 0 for bad bytes, and then the world is unchanged.
 @export("bs_restore")
 pub fn bs_restore(mut world: bloodsim.World, data: [u8]) -> u32 {
     try { world.restore(data)?; 1 } catch { std.Malformed { .. } => 0 }
