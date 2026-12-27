@@ -6,15 +6,17 @@ namespace bloodsim
 /// First byte of a network frame.
 pub const NET_MAGIC: u8 = 0xb5
 /// Second byte of a network frame: the layout version.
-pub const NET_VERSION: u8 = 1
+pub const NET_VERSION: u8 = 2
 /// Bytes before the first ship.
-pub const NET_HEADER: u64 = 8
+pub const NET_HEADER: u64 = 16
 /// Bytes for each ship.
-pub const NET_SHIP: u64 = 28
+pub const NET_SHIP: u64 = 31
+/// Bytes for both flagships and all their parts.
+pub const NET_FLAGSHIPS: u64 = 74
 /// Bytes for each shot.
-pub const NET_SHOT: u64 = 19
+pub const NET_SHOT: u64 = 22
 /// Bytes that always hold a frame.
-pub const NET_MAX: u64 = 10016
+pub const NET_MAX: u64 = 11664
 
 /// Positions further than this from the origin on any axis are sent as this.
 pub const NET_POSITION_LIMIT: f32 = 32767.0
@@ -28,7 +30,7 @@ priv const SPEED_SCALE: f32 = 16.0
 priv const PART_MAX: f32 = 0.70710677
 
 /// Bytes that `World.net_encode` writes for this world.
-pub fn World.net_size(w: World) -> u64 { NET_HEADER + SEATS * NET_SHIP + w.shot_count.to_u64() * NET_SHOT }
+pub fn World.net_size(w: World) -> u64 { NET_HEADER + SEATS * NET_SHIP + NET_FLAGSHIPS + w.shot_count.to_u64() * NET_SHOT }
 
 /// Writes a frame to `out` and returns the bytes written, or 0 if `out` is too small.
 pub fn World.net_encode(w: World, mut out: [u8]) -> u64 {
@@ -38,6 +40,10 @@ pub fn World.net_encode(w: World, mut out: [u8]) -> u64 {
     put_bits(mut out, mut at, NET_MAGIC.to_u32(), 1)
     put_bits(mut out, mut at, NET_VERSION.to_u32(), 1)
     put_bits(mut out, mut at, w.tick, 4)
+    // The winner is 0 for none, 1 or 2.
+    put_bits(mut out, mut at, w.phase | ((if w.winner == NONE { 0 } else { w.winner + 1 }) << 2), 1)
+    put_bits(mut out, mut at, at_most(w.time_left, 0xff_ffff), 3)
+    for n in w.score { put_bits(mut out, mut at, at_most(n, 0xffff), 2) }
     put_bits(mut out, mut at, w.shot_count, 2)
     for seat in 0u64..SEATS {
         let s = w.ships[seat]
@@ -53,38 +59,64 @@ pub fn World.net_encode(w: World, mut out: [u8]) -> u64 {
         put_bits(mut out, mut at, at_most((at_most(s.respawn, 510) + 1) / 2, 255), 1)
         put_bits(mut out, mut at, at_most(s.kills, 255), 1)
         put_bits(mut out, mut at, at_most(s.deaths, 255), 1)
+        put_bits(mut out, mut at, s.missiles, 1)
+        // Every id is below 255.
+        put_bits(mut out, mut at, at_most(s.target, 255), 1)
+        // Rounded down, so that only a full lock shows as one.
+        put_bits(mut out, mut at, (clamp(s.lock, 0.0, 1.0) * 255.0).to_u32(), 1)
+    }
+    for team in 0u64..2 {
+        let f = w.flagships[team]
+        put_bits(mut out, mut at, f.alive | (f.shielded << 1), 1)
+        put_bits(mut out, mut at, at_most(std.f32.ceil(f.hull).to_u32(), 0xffff), 2)
+        let living: u32 = 0
+        for i in 0u64..MAX_PARTS { living = living | (w.parts[team * MAX_PARTS + i].alive << i.to_u32()) }
+        put_bits(mut out, mut at, living, 2)
+        for i in 0u64..MAX_PARTS { put_bits(mut out, mut at, at_most(std.f32.ceil(w.parts[team * MAX_PARTS + i].hull).to_u32(), 0xffff), 2) }
     }
     for i in 0u64..w.shot_count.to_u64() {
         let s = w.shots[i]
         put_bits(mut out, mut at, s.id & 0xffff, 2)
         put_bits(mut out, mut at, s.owner, 1)
-        put_bits(mut out, mut at, at_most(s.life, 255), 1)
+        put_bits(mut out, mut at, s.kind, 1)
+        put_bits(mut out, mut at, at_most(s.target, 255), 1)
+        put_bits(mut out, mut at, at_most(s.life, 0xffff), 2)
         put_position(mut out, mut at, s.pos)
         put_speed(mut out, mut at, s.vel)
     }
     at
 }
 
-/// Applies a frame. Fields that a frame does not carry (turn rates, cooldowns, inputs, the random
-/// generator) keep their values. Bytes from a peer are safe to pass: a bad frame fails, and then
+/// Applies a frame. Fields that a frame does not carry (turn rates, cooldowns, inputs, the match
+/// rules, the random generator) keep their values. Bytes from a peer are safe to pass: a bad frame fails, and then
 /// the world is unchanged.
 pub fn World.net_decode(mut w: World, data: [u8]) fails { std.Malformed } {
     if data.len() < NET_HEADER || data[0] != NET_MAGIC || data[1] != NET_VERSION { fail std.Malformed { at: 0 } }
     let at: u64 = 2
     let tick = get_bits(data, mut at, 4)
+    let phase = get_bits(data, mut at, 1)
+    let time_left = get_bits(data, mut at, 3)
+    let score = [get_bits(data, mut at, 2), get_bits(data, mut at, 2)]
     let count = get_bits(data, mut at, 2)
-    if count.to_u64() > MAX_SHOTS || data.len() != NET_HEADER + SEATS * NET_SHIP + count.to_u64() * NET_SHOT { fail std.Malformed { at: 6 } }
-    // The only values that a byte can hold and a world cannot: a fourth class, stray flags, a bad owner.
+    if (phase & 3) > ENDED || (phase >> 2) > 2 { fail std.Malformed { at: 6 } }
+    if count.to_u64() > MAX_SHOTS || data.len() != NET_HEADER + SEATS * NET_SHIP + NET_FLAGSHIPS + count.to_u64() * NET_SHOT { fail std.Malformed { at: 6 } }
+    // The values that a byte can hold and a world cannot: a fourth class, stray flags, a bad id or kind.
     for seat in 0u64..SEATS {
         let flags = data[NET_HEADER + seat * NET_SHIP].to_u32()
         if (flags >> 3) > BOMBER { fail std.Malformed { at: NET_HEADER + seat * NET_SHIP } }
+        if !good_id(data[NET_HEADER + seat * NET_SHIP + 29], true) { fail std.Malformed { at: NET_HEADER + seat * NET_SHIP + 29 } }
     }
     for i in 0u64..count.to_u64() {
-        let owner = NET_HEADER + SEATS * NET_SHIP + i * NET_SHOT + 2
-        if data[owner].to_u64() >= SEATS { fail std.Malformed { at: owner } }
+        let owner = NET_HEADER + SEATS * NET_SHIP + NET_FLAGSHIPS + i * NET_SHOT + 2
+        if !good_id(data[owner], false) || data[owner + 1].to_u32() > FLAK || !good_id(data[owner + 2], true) { fail std.Malformed { at: owner } }
     }
 
     w.tick = tick
+    w.phase = phase & 3
+    w.winner = if (phase >> 2) == 0 { NONE } else { (phase >> 2) - 1 }
+    w.time_left = time_left
+    w.score = score
+    forget_events(mut w)
     w.shot_count = count
     for seat in 0u64..SEATS {
         let flags = get_bits(data, mut at, 1)
@@ -105,14 +137,31 @@ pub fn World.net_decode(mut w: World, data: [u8]) fails { std.Malformed } {
         s.respawn = get_bits(data, mut at, 1) * 2
         s.kills = get_bits(data, mut at, 1)
         s.deaths = get_bits(data, mut at, 1)
+        s.missiles = get_bits(data, mut at, 1)
+        s.target = id_of_byte(get_bits(data, mut at, 1))
+        s.lock = get_bits(data, mut at, 1).to_f32() / 255.0
         w.ships[seat] = s
+    }
+    for team in 0u64..2 {
+        let flags = get_bits(data, mut at, 1)
+        w.flagships[team] = Flagship { hull: get_bits(data, mut at, 2).to_f32(), alive: flags & 1, shielded: (flags >> 1) & 1 }
+        let living = get_bits(data, mut at, 2)
+        for i in 0u64..MAX_PARTS {
+            w.parts[team * MAX_PARTS + i].hull = get_bits(data, mut at, 2).to_f32()
+            w.parts[team * MAX_PARTS + i].alive = (living >> i.to_u32()) & 1
+        }
     }
     for i in 0u64..count.to_u64() {
         let s = Shot {}
         s.id = get_bits(data, mut at, 2)
         s.owner = get_bits(data, mut at, 1)
-        s.life = get_bits(data, mut at, 1)
-        s.damage = class_of(w.ships[s.owner.to_u64()].class).laser
+        s.kind = get_bits(data, mut at, 1)
+        s.target = id_of_byte(get_bits(data, mut at, 1))
+        s.life = get_bits(data, mut at, 2)
+        // The damage follows from who fired it.
+        let class = class_of(if s.owner.to_u64() < SEATS { w.ships[s.owner.to_u64()].class } else { FIGHTER })
+        s.damage = if s.kind == FLAK { FLAK_DAMAGE } else if s.kind == MISSILE { class.missile } else { class.laser }
+        s.siege = if s.kind == FLAK { 1.0 } else { class.siege }
         s.pos = get_position(data, mut at)
         s.vel = get_speed(data, mut at)
         w.shots[i] = s
@@ -153,6 +202,14 @@ pub fn unpack_quat(bits: u32) -> math.Quat {
     }
     parts[big] = std.f32.sqrt(clamp(1.0 - sum, 0.0, 1.0))
     math.Quat.from_xyzw(parts[0], parts[1], parts[2], parts[3]).normalize_or_identity()
+}
+
+priv fn id_of_byte(n: u32) -> u32 { if n == 255 { NONE } else { n } }
+
+/// Is this byte the id of a ship or a part? 255 stands for none.
+priv fn good_id(b: u8, none: bool) -> bool {
+    let id = b.to_u32()
+    id.to_u64() < SEATS || part_at(id) < MAX_PARTS * 2 || (none && id == 255)
 }
 
 priv fn at_most(n: u32, max: u32) -> u32 { if n > max { max } else { n } }

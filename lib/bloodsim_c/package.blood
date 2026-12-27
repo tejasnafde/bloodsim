@@ -1,7 +1,7 @@
 /// The simulation behind plain C functions, for WebAssembly and for any language that can call C.
 Package {
     name: "bloodsim_c"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: []
     deps: [Dep { name: "bloodsim" }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bs_*"] }

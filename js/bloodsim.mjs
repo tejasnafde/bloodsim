@@ -1,14 +1,24 @@
 // A thin wrapper over out/bloodsim.wasm. No dependencies; runs in Node and in browsers.
 // Types are in bloodsim.d.mts. The memory layout is in README.md.
 
-const ABI_VERSION = 3;
+const ABI_VERSION = 4;
 
 export const SEATS = 10;
 export const MAX_SHOTS = 512;
 export const TICK_RATE = 60;
-export const BUTTONS = { boost: 1, brake: 2, fire: 4, evadeLeft: 8, evadeRight: 16 };
+export const BUTTONS = { boost: 1, brake: 2, fire: 4, evadeLeft: 8, evadeRight: 16, launch: 32, cycle: 64 };
 /** Event kinds by number. The library's events.blood says what each field means. */
 export const EVENT_KINDS = ['', 'fired', 'hit', 'exploded', 'killed', 'impact', 'burst', 'scraped', 'spawned', 'evaded', 'locked', 'phaseBegan'];
+export const SHOT_KINDS = ['laser', 'missile', 'flak'];
+export const MODES = ['kills', 'flagships'];
+export const PHASES = ['warmup', 'battle', 'ended'];
+/** Stands for no ship, no part and no team. */
+export const NONE = 0xffffffff;
+/** Places for the parts of one flagship. */
+export const PART_SLOTS = 16;
+/** Ids in events, targets and owners: a ship is its seat, a flagship 100 or 200, its parts follow it. */
+export const flagshipId = (team) => (team + 1) * 100;
+export const partId = (team, index) => flagshipId(team) + 1 + index;
 export const CLASSES = ['interceptor', 'fighter', 'bomber'];
 
 // Every field is one or more four-byte words, in the order of the structs in the library. A name
@@ -23,18 +33,32 @@ const layout = (...fields) => {
   }
   return { at, words };
 };
-const WORLD = layout('+rng', '+tick', '+nextShot', '+shotCount', '+arena', '+eventCount', '+eventsLost');
+const WORLD = layout('+rng', '+tick', '+nextShot', '+shotCount', '+arena', '+mode', '+killLimit', '+duration', '+phase', '+timeLeft', '+score:2', '+winner', '+eventCount', '+eventsLost');
 const SHIP = layout(
   'pos:3', 'rot:4', 'vel:3', 'rate:3', 'throttle', 'energy', 'shield', 'hull', 'heat',
   '+cls', '+alive', '+boosting', '+boostLock', '+overheated', '+shieldWait', '+fireWait', '+coolWait',
   '+evadeLeft', '+evadeWait', '+evadeRight', '+gun', '+respawn', '+kills', '+deaths', '+protect', '+hitBy', '+hitAge',
+  '+missiles', '+missileWait', '+reload', '+target', 'lock', '+nextClass',
   'pitchIn', 'yawIn', 'rollIn', 'throttleIn', '+buttons', '+held',
 );
-const SHOT = layout('pos:3', 'vel:3', '+id', '+owner', '+life', 'damage');
+const SHOT = layout('pos:3', 'vel:3', '+id', '+owner', '+life', 'damage', 'siege', '+kind', '+target');
+const FLAGSHIP = layout('hull', '+alive', '+shielded');
+const PART = layout('hull', '+alive', '+wait');
 const SHIPS = WORLD.words;
 const EVENT = layout('+kind', '+who', '+other', '+detail', '+team', 'amount', 'pos:3', 'dir:3');
-const SHOTS = SHIPS + SEATS * SHIP.words;
+const FLAGSHIPS = SHIPS + SEATS * SHIP.words;
+const PARTS = FLAGSHIPS + 2 * FLAGSHIP.words;
+const SHOTS = PARTS + 2 * PART_SLOTS * PART.words;
 const EVENTS = SHOTS + MAX_SHOTS * SHOT.words;
+/** Where each kind of record starts inside a world, its size and its fields, all in four-byte words. */
+export const layouts = {
+  WORLD: { start: 0, ...WORLD },
+  SHIP: { start: SHIPS, ...SHIP },
+  FLAGSHIP: { start: FLAGSHIPS, ...FLAGSHIP },
+  PART: { start: PARTS, ...PART },
+  SHOT: { start: SHOTS, ...SHOT },
+  EVENT: { start: EVENTS, ...EVENT },
+};
 
 /** Compiles the module once. `source` is its bytes, a WebAssembly.Module, or a fetch Response. */
 export async function loadBloodSim(source) {
@@ -49,7 +73,7 @@ export async function loadBloodSim(source) {
   return {
     exports,
     loadArena: (bytes) => new BloodArena(exports, bytes),
-    create: (seed, arena = (open ??= new BloodArena(exports))) => new BloodSim(exports, seed, arena),
+    create: (seed, arena, rules) => new BloodSim(exports, seed, arena ?? (open ??= new BloodArena(exports)), rules),
   };
 }
 
@@ -94,14 +118,14 @@ export class BloodSim {
   #u32;
   #f32;
 
-  constructor(exports, seed, arena) {
+  constructor(exports, seed, arena, rules) {
     this.#e = exports;
     this.#arena = arena;
     this.#bufSize = Math.max(exports.bs_snapshot_max(), exports.bs_net_max());
     this.#world = exports.blood_alloc(exports.bs_world_size(), 16) >>> 0;
     this.#buf = exports.blood_alloc(this.#bufSize, 16) >>> 0;
     if (!this.#world || !this.#buf) throw new Error('bloodsim: out of memory');
-    exports.bs_reset(this.#world, arena.pointer, seed >>> 0);
+    this.reset(seed, rules);
   }
 
   // Growing the memory detaches old views, so make new ones when the buffer changes.
@@ -114,10 +138,20 @@ export class BloodSim {
     return this;
   }
 
+  /** The world in place, as words. Ask again after every call: the memory may have moved. See `layouts`. */
+  memory() {
+    this.#views();
+    return { u32: this.#u32, f32: this.#f32 };
+  }
+
   get tick() { return this.#views().#u32[WORLD.at.tick]; }
   get shotCount() { return this.#views().#u32[WORLD.at.shotCount]; }
 
-  reset(seed) { this.#e.bs_reset(this.#world, this.#arena.pointer, seed >>> 0); }
+  /** Times are in steps, 60 to a second. */
+  reset(seed, { mode = 'kills', killLimit = 30, duration = 36000, warmup = 0 } = {}) {
+    if (!MODES.includes(mode)) throw new RangeError(`no mode ${mode}`);
+    this.#e.bs_reset(this.#world, this.#arena.pointer, seed >>> 0, MODES.indexOf(mode), killLimit, duration, warmup);
+  }
   step() { this.#e.bs_step(this.#world, this.#arena.pointer); }
 
   setInput(seat, cmd) {
@@ -128,6 +162,46 @@ export class BloodSim {
 
   setClass(seat, cls) {
     if (!this.#e.bs_set_class(this.#world, this.#arena.pointer, seat, CLASSES.indexOf(cls))) throw new RangeError(`no seat ${seat} or class ${cls}`);
+  }
+
+  /** Puts the seat into another class when it next starts. */
+  setNextClass(seat, cls) {
+    if (!this.#e.bs_set_next_class(this.#world, seat, CLASSES.indexOf(cls))) throw new RangeError(`no seat ${seat} or class ${cls}`);
+  }
+
+  /** Sets all ten inputs from the simple demo pilot. For checks and benchmarks. */
+  demoInputs() { this.#e.bs_demo_inputs(this.#world, this.#arena.pointer); }
+
+  /** Phase, clock, score and winner. */
+  match() {
+    this.#views();
+    const { at } = WORLD;
+    const u = this.#u32;
+    return {
+      mode: MODES[u[at.mode]],
+      phase: PHASES[u[at.phase]],
+      timeLeft: u[at.timeLeft] / TICK_RATE,
+      score: [u[at.score], u[at.score + 1]],
+      winner: u[at.winner] === NONE ? null : u[at.winner],
+    };
+  }
+
+  /** Copies a team's flagship. An arena without flagships has dead ones with 0 hull. */
+  flagship(team) {
+    if (team !== 0 && team !== 1) throw new RangeError(`no team ${team}`);
+    this.#views();
+    const f = this.#f32;
+    const u = this.#u32;
+    const o = FLAGSHIPS + team * FLAGSHIP.words;
+    return {
+      hull: f[o],
+      alive: u[o + FLAGSHIP.at.alive] === 1,
+      shielded: u[o + FLAGSHIP.at.shielded] === 1,
+      parts: Array.from({ length: PART_SLOTS }, (_, i) => {
+        const p = PARTS + (team * PART_SLOTS + i) * PART.words;
+        return { hull: f[p], alive: u[p + PART.at.alive] === 1 };
+      }),
+    };
   }
 
   /** Copies one ship out of linear memory. */
@@ -155,6 +229,9 @@ export class BloodSim {
       respawnIn: u[o + at.respawn] / TICK_RATE,
       kills: u[o + at.kills],
       deaths: u[o + at.deaths],
+      missiles: u[o + at.missiles],
+      targetId: u[o + at.target] === NONE ? -1 : u[o + at.target],
+      lock: f[o + at.lock],
       team: seat < SEATS / 2 ? 0 : 1,
     };
   }
@@ -165,7 +242,7 @@ export class BloodSim {
     const f = this.#f32;
     const u = this.#u32;
     const o = SHOTS + index * SHOT.words;
-    return { pos: [f[o], f[o + 1], f[o + 2]], vel: [f[o + 3], f[o + 4], f[o + 5]], id: u[o + SHOT.at.id], ownerId: u[o + SHOT.at.owner] };
+    return { pos: [f[o], f[o + 1], f[o + 2]], vel: [f[o + 3], f[o + 4], f[o + 5]], id: u[o + SHOT.at.id], ownerId: u[o + SHOT.at.owner], kind: SHOT_KINDS[u[o + SHOT.at.kind]], targetId: u[o + SHOT.at.target] === NONE ? -1 : u[o + SHOT.at.target] };
   }
 
   /** Events of the last step that did not fit into its buffer. */

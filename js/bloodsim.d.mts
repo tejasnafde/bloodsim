@@ -2,8 +2,44 @@
 export const SEATS: 10;
 export const MAX_SHOTS: 512;
 export const TICK_RATE: 60;
-/** Bits for `SimInput.buttons`. The evade bits act once per press. */
-export const BUTTONS: { boost: 1; brake: 2; fire: 4; evadeLeft: 8; evadeRight: 16 };
+/** Bits for `SimInput.buttons`. The evade and cycle bits act once per press. */
+export const BUTTONS: { boost: 1; brake: 2; fire: 4; evadeLeft: 8; evadeRight: 16; launch: 32; cycle: 64 };
+export type ShotKind = 'laser' | 'missile' | 'flak';
+export const SHOT_KINDS: ShotKind[];
+export type Mode = 'kills' | 'flagships';
+export const MODES: Mode[];
+export type MatchPhase = 'warmup' | 'battle' | 'ended';
+export const PHASES: MatchPhase[];
+export const NONE: 0xffffffff;
+export const PART_SLOTS: 16;
+/** Ids in events, targets and owners: a ship is its seat, a flagship 100 or 200, its parts follow it. */
+export function flagshipId(team: 0 | 1): number;
+export function partId(team: 0 | 1, index: number): number;
+
+/** Times are in steps, 60 to a second. Default: kills, 30, 36000, 0. */
+export interface MatchRules {
+  mode?: Mode;
+  killLimit?: number;
+  duration?: number;
+  warmup?: number;
+}
+
+export interface SimFlagship {
+  hull: number;
+  alive: boolean;
+  shielded: boolean;
+  /** Always 16. Places that the arena does not use are dead with 0 hull. */
+  parts: { hull: number; alive: boolean }[];
+}
+
+/** `start` and `words` are counts of four-byte words; `at` is the place of each field in its record. */
+export interface RecordLayout {
+  start: number;
+  words: number;
+  at: Record<string, number>;
+}
+export const layouts: Record<'WORLD' | 'SHIP' | 'FLAGSHIP' | 'PART' | 'SHOT' | 'EVENT', RecordLayout>;
+
 export type ShipClass = 'interceptor' | 'fighter' | 'bomber';
 export const EVENT_KINDS: string[];
 export const CLASSES: ShipClass[];
@@ -37,6 +73,11 @@ export interface SimShip {
   respawnIn: number;
   kills: number;
   deaths: number;
+  missiles: number;
+  /** Ship or flagship part it aims at, or -1. */
+  targetId: number;
+  /** 0..1; a missile can launch at 1. */
+  lock: number;
   team: 0 | 1;
 }
 
@@ -59,7 +100,11 @@ export interface SimShot {
   pos: [number, number, number];
   vel: [number, number, number];
   id: number;
+  /** A ship, or a turret's part id. */
   ownerId: number;
+  kind: ShotKind;
+  /** What a missile follows, or -1. */
+  targetId: number;
 }
 
 /** The static world. Any number of matches can share one. Dispose of it after the last of them. */
@@ -74,11 +119,19 @@ export declare class BloodArena {
 }
 
 export declare class BloodSim {
-  constructor(exports: WebAssembly.Exports, seed: number, arena: BloodArena);
+  constructor(exports: WebAssembly.Exports, seed: number, arena: BloodArena, rules?: MatchRules);
+  /** The world in place, as words. Ask again after every call: the memory may have moved. See `layouts`. */
+  memory(): { u32: Uint32Array; f32: Float32Array };
   readonly tick: number;
   readonly shotCount: number;
-  reset(seed: number): void;
+  reset(seed: number, rules?: MatchRules): void;
   setClass(seat: number, cls: ShipClass): void;
+  /** Takes effect when the seat next starts. */
+  setNextClass(seat: number, cls: ShipClass): void;
+  /** Sets all ten inputs from the simple demo pilot. For checks and benchmarks. */
+  demoInputs(): void;
+  match(): { mode: Mode; phase: MatchPhase; timeLeft: number; score: [number, number]; winner: 0 | 1 | null };
+  flagship(team: 0 | 1): SimFlagship;
   setInput(seat: number, cmd: SimInput): void;
   /** Advance 1/60 s. */
   step(): void;
@@ -103,5 +156,5 @@ export declare function loadBloodSim(
   exports: WebAssembly.Exports;
   loadArena(bytes: Uint8Array): BloodArena;
   /** Without an arena the match is in open space. */
-  create(seed: number, arena?: BloodArena): BloodSim;
+  create(seed: number, arena?: BloodArena, rules?: MatchRules): BloodSim;
 }>;

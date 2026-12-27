@@ -1,5 +1,5 @@
-/// A deterministic fixed-step space flight simulation: ten ships and their laser shots inside a
-/// solid arena, and nothing that reads a clock.
+/// A deterministic fixed-step space flight simulation: two teams of
+/// five ships and what they shoot, inside a solid arena, and nothing that reads a clock.
 ///
 /// Conventions: right-handed, Y up, a ship's forward is -Z. Metres, seconds, radians. One step is
 /// 1/60 s. The whole state is one flat `World` value, so a host in another language can own the
@@ -27,8 +27,12 @@ pub const FIRE: u32 = 4
 pub const EVADE_LEFT: u32 = 8
 /// `Input.buttons` bit: dodge roll to the right. Acts once per press.
 pub const EVADE_RIGHT: u32 = 16
+/// `Input.buttons` bit: launch a missile while held, if there is a full lock.
+pub const LAUNCH: u32 = 32
+/// `Input.buttons` bit: take the next target. Acts once per press.
+pub const CYCLE: u32 = 64
 /// Every button bit together.
-pub const ALL_BUTTONS: u32 = 31
+pub const ALL_BUTTONS: u32 = 127
 
 /// Steps between a ship's death and its return at its start position.
 pub const RESPAWN_TICKS: u32 = 300
@@ -57,11 +61,11 @@ pub struct Input {
     pub roll: f32 = 0.0
     /// 0 to 1, the throttle.
     pub throttle: f32 = 0.6
-    /// `BOOST`, `BRAKE`, `FIRE`, `EVADE_LEFT` and `EVADE_RIGHT`, or-ed together.
+    /// `BOOST`, `BRAKE`, `FIRE`, `EVADE_LEFT`, `EVADE_RIGHT`, `LAUNCH` and `CYCLE`, or-ed together.
     pub buttons: u32 = 0
 }
 
-/// One ship: 42 four-byte fields with no padding. README.md lists the offsets.
+/// One ship: 48 four-byte fields with no padding. README.md lists the offsets.
 @repr(C)
 @derive(Copy)
 pub struct Ship {
@@ -119,6 +123,18 @@ pub struct Ship {
     pub hit_by: u32 = 0xffff_ffff
     /// Steps since then, `CREDIT_TICKS` at most. A crash in that time counts as a kill.
     pub hit_age: u32 = 480
+    /// Missiles on board.
+    pub missiles: u32 = 0
+    /// Steps until another missile can launch.
+    pub missile_wait: u32 = 0
+    /// Steps until one missile is restocked.
+    pub reload: u32 = 0
+    /// Id of the ship or flagship part it aims at, or `NONE`.
+    pub target: u32 = 0xffff_ffff
+    /// 0 to 1. A missile can launch at 1.
+    pub lock: f32 = 0.0
+    /// The class it takes at its next start.
+    pub next_class: u32 = 1
     /// The pilot input in force.
     pub pitch_in: f32 = 0.0
     /// The pilot input in force.
@@ -133,7 +149,7 @@ pub struct Ship {
     pub held: u32 = 0
 }
 
-/// One laser shot: ten four-byte fields with no padding.
+/// One shot: thirteen four-byte fields with no padding.
 @repr(C)
 @derive(Copy)
 pub struct Shot {
@@ -141,14 +157,20 @@ pub struct Shot {
     pub pos: math.Vec3 = math.Vec3.ZERO
     /// Velocity in metres per second.
     pub vel: math.Vec3 = math.Vec3.ZERO
-    /// Rises by one with every shot fired in the match.
+    /// 1000 to 60,999: rises by one with every shot, then starts again.
     pub id: u32 = 0
-    /// Seat that fired it.
+    /// Id of the ship or turret that fired it.
     pub owner: u32 = 0
     /// Steps left before it fades.
     pub life: u32 = 0
-    /// Damage to what it hits.
+    /// Damage to a ship.
     pub damage: f32 = 0.0
+    /// Damage to a flagship is this many times as much.
+    pub siege: f32 = 1.0
+    /// `LASER`, `MISSILE` or `FLAK`.
+    pub kind: u32 = 0
+    /// Id of what a missile follows, or `NONE`.
+    pub target: u32 = 0xffff_ffff
 }
 
 /// Everything the simulation knows about one match, with no pointers. `.clone()` copies the match.
@@ -159,18 +181,36 @@ pub struct World {
     pub rng: u32 = 0
     /// Steps taken since the start.
     pub tick: u32 = 0
-    /// The id the next shot gets.
+    /// The next shot gets the id 1000 + this.
     pub next_shot: u32 = 0
     /// How many entries of `shots` are alive. They come first.
     pub shot_count: u32 = 0
     /// `Arena.hash` of the arena this match is played in.
     pub arena: u32 = 0
+    /// `KILLS` or `FLAGSHIPS`.
+    pub mode: u32 = 0
+    /// Kills that win in `KILLS`.
+    pub kill_limit: u32 = 0
+    /// Steps the battle lasts at most.
+    pub duration: u32 = 0
+    /// `WARMUP`, `BATTLE` or `ENDED`.
+    pub phase: u32 = 0
+    /// Steps left in this phase.
+    pub time_left: u32 = 0
+    /// Points of each team.
+    pub score: [u32; 2]
+    /// The team that won, or `NONE` before the end and for a draw.
+    pub winner: u32 = 0xffff_ffff
     /// How many entries of `events` the last step wrote.
     pub event_count: u32 = 0
     /// Events of the last step that did not fit.
     pub events_lost: u32 = 0
     /// One ship for each seat.
     pub ships: [Ship; 10]
+    /// One flagship for each team.
+    pub flagships: [Flagship; 2]
+    /// 16 parts for each flagship, in the order of the arena data.
+    pub parts: [Part; 32]
     /// Live shots in the order they were fired, then unused entries.
     pub shots: [Shot; 512]
     /// What happened in the last step, then unused entries.
@@ -180,21 +220,29 @@ pub struct World {
 /// Team of a seat: 0 or 1.
 pub fn team_of(seat: u64) -> u32 { if seat < TEAM_SEATS { 0 } else { 1 } }
 
-/// A match at tick 0. Same as `World.reset` on fresh memory.
+/// A battle at tick 0 with the default rules. `World.reset` takes other ones.
 pub fn World.new(a: Arena, seed: u32) -> World {
-    let w = World { ships: [Ship {}; 10], shots: [Shot {}; 512], events: [Event {}; 256] }
-    w.reset(a, seed)
+    let w = World { score: [0; 2], ships: [Ship {}; 10], flagships: [Flagship {}; 2], parts: [Part {}; 32], shots: [Shot {}; 512], events: [Event {}; 256] }
+    w.reset(a, seed, Rules {})
     w
 }
 
-/// Starts a match: ten fighters at the arena's start positions, no shots, tick 0.
-pub fn World.reset(mut w: World, a: Arena, seed: u32) {
+/// Starts a match: ten fighters at the arena's start positions, whole flagships, no shots, tick 0.
+pub fn World.reset(mut w: World, a: Arena, seed: u32, rules: Rules) {
     w.rng = seed
     w.tick = 0
     w.next_shot = 0
     w.shot_count = 0
     w.arena = a.hash
+    w.mode = if rules.mode == FLAGSHIPS { FLAGSHIPS } else { KILLS }
+    w.kill_limit = if rules.kill_limit > 0 { rules.kill_limit } else { 1 }
+    w.duration = rules.duration
+    w.phase = if rules.warmup > 0 { WARMUP } else { BATTLE }
+    w.time_left = if rules.warmup > 0 { rules.warmup } else { rules.duration }
+    w.score = [0; 2]
+    w.winner = NONE
     for i in 0u64..MAX_SHOTS { w.shots[i] = Shot {} }
+    build_flagships(mut w, a)
     for seat in 0u64..SEATS {
         w.ships[seat] = Ship {}
         launch(mut w, a, seat)
@@ -211,8 +259,15 @@ priv fn forget_events(mut w: World) {
 /// pilot input stay. Returns false and changes nothing for a bad seat or class.
 pub fn World.set_class(mut w: World, a: Arena, seat: u64, class: u32) -> bool {
     if seat >= SEATS || class > BOMBER { return false }
-    w.ships[seat].class = class
+    w.ships[seat].next_class = class
     launch(mut w, a, seat)
+    true
+}
+
+/// The class a seat takes when it next starts. Returns false for a bad seat or class.
+pub fn World.set_next_class(mut w: World, seat: u64, class: u32) -> bool {
+    if seat >= SEATS || class > BOMBER { return false }
+    w.ships[seat].next_class = class
     true
 }
 
@@ -233,38 +288,54 @@ pub fn World.set_input(mut w: World, seat: u64, cmd: Input) -> bool {
 pub fn World.step(mut w: World, a: Arena) {
     forget_events(mut w)
     w.tick = w.tick.wrapping_add(1)
+    step_phase(mut w, a)
     for seat in 0u64..SEATS {
-        if w.ships[seat].alive == 1 {
-            if fly(mut w.ships[seat], a) { emit(mut w, Event { kind: EVADED, who: seat.to_u32(), detail: w.ships[seat].evade_right }) }
-            let crash = touch_ground(mut w.ships[seat], a)
-            if crash > CRASH_SPEED {
-                let at = w.ships[seat].pos
-                emit(mut w, Event { kind: SCRAPED, who: seat.to_u32(), amount: crash, pos: at })
-                hurt(mut w, seat, (crash - CRASH_SPEED) * CRASH_DAMAGE, seat.to_u32(), at)
-            }
-            if w.ships[seat].alive == 1 { work_guns(mut w, seat) }
-        } else {
-            w.ships[seat].respawn = tick_down(w.ships[seat].respawn)
-            if w.ships[seat].respawn == 0 { launch(mut w, a, seat) }
-        }
+        // Held still in the warm-up. A button held through it is not a new press afterwards.
+        if w.phase != WARMUP { step_seat(mut w, a, seat) }
         w.ships[seat].held = w.ships[seat].buttons
     }
+    if w.phase == WARMUP { return }
     collide_ships(mut w)
+    if w.phase == BATTLE { step_turrets(mut w, a) }
     move_shots(mut w, a)
 }
 
-/// Puts a ship at its start, whole and moving, keeping its class, score and input.
+/// Flies one ship and works its weapons, or waits for its return.
+priv fn step_seat(mut w: World, a: Arena, seat: u64) {
+    if w.ships[seat].alive == 0 {
+        w.ships[seat].respawn = tick_down(w.ships[seat].respawn)
+        if w.ships[seat].respawn == 0 && w.phase == BATTLE { launch(mut w, a, seat) }
+        return
+    }
+    if fly(mut w.ships[seat], a) {
+        break_locks(mut w, seat)
+        emit(mut w, Event { kind: EVADED, who: seat.to_u32(), detail: w.ships[seat].evade_right })
+    }
+    let crash = touch_ground(mut w.ships[seat], a)
+    if crash > CRASH_SPEED {
+        let at = w.ships[seat].pos
+        emit(mut w, Event { kind: SCRAPED, who: seat.to_u32(), amount: crash, pos: at })
+        hurt(mut w, seat, (crash - CRASH_SPEED) * CRASH_DAMAGE, seat.to_u32(), at)
+    }
+    if w.ships[seat].alive == 1 { work_weapons(mut w, a, seat) }
+}
+
+/// Puts a ship at its start, whole and armed, keeping its score and input. It moves off, except in
+/// the warm-up.
 priv fn launch(mut w: World, a: Arena, seat: u64) {
     let old = w.ships[seat]
-    let class = class_of(old.class)
+    let class = class_of(old.next_class)
     let spawn = a.spawns[seat]
     w.ships[seat] = Ship {
         pos: spawn.pos
         rot: spawn.rot
-        vel: turned(spawn.rot, math.Vec3.NEG_Z).scale(LAUNCH_SPEED)
+        vel: turned(spawn.rot, math.Vec3.NEG_Z).scale(if w.phase == WARMUP { 0.0 } else { LAUNCH_SPEED })
         hull: class.hull
         shield: class.shield
-        class: old.class
+        class: old.next_class
+        next_class: old.next_class
+        missiles: class.missiles
+        reload: class.reload
         protect: PROTECT_TICKS
         kills: old.kills
         deaths: old.deaths

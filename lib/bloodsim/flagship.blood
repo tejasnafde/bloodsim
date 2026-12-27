@@ -1,0 +1,162 @@
+/// Flagships: one large ship for each team that does not move. Its hull is made of the arena's
+/// solids with that team as owner. Parts sit on it that can be shot off: turrets, shield
+/// generators, engines and a bridge.
+namespace bloodsim
+
+/// Most parts on one flagship.
+pub const MAX_PARTS: u64 = 16
+
+/// `PartSpec.kind` value: fires flak at enemies above it.
+pub const TURRET: u32 = 1
+/// `PartSpec.kind` value: while one lives, the hull, the engines and the bridge take no damage.
+pub const GENERATOR: u32 = 2
+/// `PartSpec.kind` value: its loss costs 12 percent of the hull.
+pub const ENGINE: u32 = 3
+/// `PartSpec.kind` value: its loss costs 20 percent of the hull and slows the turrets.
+pub const BRIDGE: u32 = 4
+
+/// What the arena says about a part.
+@repr(C)
+@derive(Copy)
+pub struct PartSpec {
+    /// `TURRET`, `GENERATOR`, `ENGINE` or `BRIDGE`.
+    pub kind: u32 = 0
+    /// Middle of the ball that shots hit, in the world.
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Unit vector away from the hull. A turret covers the half of space on this side.
+    pub up: math.Vec3 = math.Vec3.Y
+    /// Radius of that ball.
+    pub radius: f32 = 1.0
+    /// Full hit points.
+    pub hull: f32 = 0.0
+}
+
+/// What the arena says about a flagship.
+@repr(C)
+@derive(Copy)
+pub struct FlagshipSpec {
+    /// Middle of the ship.
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Full hit points.
+    pub hull: f32 = 0.0
+    /// How many parts it has.
+    pub part_count: u32 = 0
+    // No part reaches further than this from the middle.
+    priv reach: f32 = 0.0
+}
+
+/// A flagship in a match: three four-byte fields.
+@repr(C)
+@derive(Copy)
+pub struct Flagship {
+    /// Hit points left.
+    pub hull: f32 = 0.0
+    /// 1 until its hull is gone. 0 as well in an arena without flagships.
+    pub alive: u32 = 0
+    /// 1 while a generator lives.
+    pub shielded: u32 = 0
+}
+
+/// A part in a match: three four-byte fields.
+@repr(C)
+@derive(Copy)
+pub struct Part {
+    /// Hit points left.
+    pub hull: f32 = 0.0
+    /// 1 until it is shot off.
+    pub alive: u32 = 0
+    /// Turrets: steps until it looks for a target again.
+    pub wait: u32 = 0
+}
+
+/// The id of a team's flagship in events: 100 or 200. Ships have their seat as id, 0 to 9.
+pub fn flagship_id(team: u32) -> u32 { (team + 1) * 100 }
+
+/// The id of a part: the flagship's id + 1 + the part's place in the arena data.
+pub fn part_id(team: u32, index: u32) -> u32 { flagship_id(team) + 1 + index }
+
+/// Place of a part id in `World.parts` and `Arena.parts`, or 32 if it is not one.
+pub fn part_at(id: u32) -> u64 {
+    if id > 100 && id <= 116 { return id.to_u64() - 101 }
+    if id > 200 && id <= 216 { return id.to_u64() - 201 + MAX_PARTS }
+    MAX_PARTS * 2
+}
+
+/// Team of a ship, a flagship or a part. 2 for an id that is none of them.
+pub fn team_of_id(id: u32) -> u32 {
+    if id.to_u64() < SEATS { return team_of(id.to_u64()) }
+    if id >= 100 && id <= 116 { return 0 }
+    if id >= 200 && id <= 216 { return 1 }
+    2
+}
+
+/// Puts both flagships back to full strength.
+priv fn build_flagships(mut w: World, a: Arena) {
+    for team in 0u64..2 {
+        let spec = a.flagships[team]
+        w.flagships[team] = Flagship { hull: spec.hull, alive: if a.flagship_count > 0 { 1 } else { 0 } }
+        for i in 0u64..MAX_PARTS {
+            let there = i < spec.part_count.to_u64()
+            w.parts[team * MAX_PARTS + i] = Part { hull: a.parts[team * MAX_PARTS + i].hull, alive: if there { 1 } else { 0 } }
+        }
+        w.flagships[team].shielded = still_shielded(w, a, team)
+    }
+}
+
+priv fn still_shielded(w: World, a: Arena, team: u64) -> u32 {
+    for i in team * MAX_PARTS..(team + 1) * MAX_PARTS { if a.parts[i].kind == GENERATOR && w.parts[i].alive == 1 { return 1 } }
+    0
+}
+
+/// Can this part be hurt now? Engines and the bridge are behind the shield.
+priv fn part_open(w: World, a: Arena, at: u64) -> bool {
+    let f = w.flagships[at / MAX_PARTS]
+    let kind = a.parts[at].kind
+    w.parts[at].alive == 1 && f.alive == 1 && (f.shielded == 0 || kind == GENERATOR || kind == TURRET)
+}
+
+/// Do flagships take damage at this time?
+priv fn siege_on(w: World) -> bool { w.mode == FLAGSHIPS && w.phase == BATTLE }
+
+priv fn hurt_part(mut w: World, a: Arena, at: u64, damage: f32, by: u32, pos: math.Vec3) {
+    let team = at / MAX_PARTS
+    let id = part_id(team.to_u32(), (at % MAX_PARTS).to_u32())
+    let spec = a.parts[at]
+    let open = siege_on(w) && part_open(w, a, at)
+    emit(mut w, Event { kind: HIT, who: id, other: by, detail: if open { 0 } else { 1 }, amount: if open { damage } else { 0.0 }, pos })
+    if !open { return }
+    w.parts[at].hull = larger(0.0, w.parts[at].hull - damage)
+    if w.parts[at].hull > 0.0 { return }
+    w.parts[at].alive = 0
+    emit(mut w, Event { kind: EXPLODED, who: id, detail: BLAST_PART, team: team.to_u32(), pos: spec.pos })
+    w.score[1 - team] = w.score[1 - team] + (if spec.kind == TURRET { POINTS_TURRET } else if spec.kind == BRIDGE { POINTS_BRIDGE } else { POINTS_MACHINE })
+    if spec.kind == GENERATOR { w.flagships[team].shielded = still_shielded(w, a, team) }
+    let full = a.flagships[team].hull
+    if spec.kind == ENGINE { wear_hull(mut w, a, team, full * 0.12) }
+    if spec.kind == BRIDGE { wear_hull(mut w, a, team, full * 0.2) }
+}
+
+priv fn hurt_flagship(mut w: World, a: Arena, team: u64, damage: f32, by: u32, pos: math.Vec3) {
+    let open = siege_on(w) && w.flagships[team].alive == 1 && w.flagships[team].shielded == 0
+    emit(mut w, Event { kind: HIT, who: flagship_id(team.to_u32()), other: by, detail: if open { 0 } else { 1 }, amount: if open { damage } else { 0.0 }, pos })
+    if open { wear_hull(mut w, a, team, damage) }
+}
+
+priv fn wear_hull(mut w: World, a: Arena, team: u64, damage: f32) {
+    if w.flagships[team].alive == 0 { return }
+    w.flagships[team].hull = larger(0.0, w.flagships[team].hull - damage)
+    if w.flagships[team].hull > 0.0 { return }
+    w.flagships[team].alive = 0
+    emit(mut w, Event { kind: EXPLODED, who: flagship_id(team.to_u32()), detail: BLAST_FLAGSHIP, team: team.to_u32(), pos: a.flagships[team].pos })
+}
+
+priv fn get_flagship(mut r: std.bytes.Reader, mut a: Arena, team: u64) fails { std.Malformed } {
+    let f = FlagshipSpec { pos: get_vec3(mut r, FAR)?, hull: real(mut r, 1.0, 1.0e6)?, part_count: word_to(mut r, MAX_PARTS.to_u32())? }
+    for i in 0u64..f.part_count.to_u64() {
+        let p = PartSpec { kind: word_to(mut r, BRIDGE)?, pos: get_vec3(mut r, FAR)?, up: get_vec3(mut r, 1.01)?, radius: real(mut r, 0.1, FAR)?, hull: real(mut r, 1.0, 1.0e6)? }
+        if p.kind == 0 { fail std.Malformed { at: r.pos() } }
+        a.parts[team * MAX_PARTS + i] = p
+        f.reach = larger(f.reach, p.pos.distance(f.pos) + p.radius)
+    }
+    a.flagships[team] = f
+}

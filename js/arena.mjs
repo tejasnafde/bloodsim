@@ -2,9 +2,10 @@
 // Types are in arena.d.mts. The byte layout is in README.md.
 
 const MAGIC = 0x52415342;
-const VERSION = 1;
+const VERSION = 2;
 const SHAPES = { sphere: 1, capsule: 2, box: 3, tube: 4, arc: 5 };
 const NONE = 0xffffffff;
+const PARTS = { turret: 1, generator: 2, engine: 3, bridge: 4 };
 const SEATS = 10;
 
 /** Writes four-byte words, little-endian on every machine. */
@@ -35,16 +36,27 @@ function solidNumbers(s) {
 
 /** Shapes are in world space. Throws on a wrong shape name or a number that is missing. */
 export function encodeArena(spec) {
-  const { solids = [], ground, spawns, boundary } = spec;
+  const { solids = [], flagships, ground, spawns, boundary } = spec;
   if (spawns.length !== SEATS) throw new RangeError(`arena: ${SEATS} spawns needed, one for each seat`);
   const w = new Words();
-  w.uint(MAGIC, VERSION, solids.length, ground ? 1 : 0);
+  w.uint(MAGIC, VERSION, solids.length, ground ? 1 : 0, flagships ? 1 : 0);
   w.real(boundary.soft, boundary.hard);
   for (const s of spawns) w.real(...s.pos, ...s.rot);
   for (const s of solids) {
     w.uint(SHAPES[s.shape] ?? 0, s.owner ?? NONE);
     const n = solidNumbers(s);
     w.real(...n, ...new Array(10 - n.length).fill(0));
+  }
+  if (flagships) {
+    if (flagships.length !== 2) throw new RangeError('arena: two flagships or none');
+    for (const f of flagships) {
+      w.real(...f.pos, f.hull);
+      w.uint(f.parts.length);
+      for (const p of f.parts) {
+        w.uint(PARTS[p.kind] ?? 0);
+        w.real(...p.pos, ...p.up, p.radius, p.hull);
+      }
+    }
   }
   if (ground) {
     const { waves = [], craters = [], trenches = [], trench = { floorHalf: 1, rimHalf: 2, depth: 1, fadeStart: 1, fadeEnd: 2 } } = ground;

@@ -1,9 +1,10 @@
-/// `check ARENA SEED STEPS [FILE]` prints the SHA-256 of the check match's snapshot, its size
-/// and a hash of all events. ARENA is `open` or `ring`. `scene SHOTS FILE` saves the timing scene. `arena FILE` saves the sample arena.
+/// `check MATCH SEED STEPS [FILE]` prints the SHA-256 of the check match's snapshot, its size
+/// and a hash of all events. MATCH is `open` or `ring` for fixed inputs
+/// in that arena, or `kills` or `flagships` for a whole match in the ring arena by the demo pilot. `scene SHOTS FILE` saves the timing scene. `arena FILE` saves the sample arena.
 /// `bench` times a step.
 namespace tool
 
-const USAGE: str = "usage: tool check open|ring SEED STEPS [FILE] | tool scene SHOTS FILE | tool arena FILE | tool bench\n"
+const USAGE: str = "usage: tool check open|ring|kills|flagships SEED STEPS [FILE] | tool scene SHOTS FILE | tool arena FILE | tool bench\n"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let args = std.os.args()
@@ -12,7 +13,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         let steps = std.num.parse_u32(args[3])?
         let a = arena_of(args[1])?
         let w = bloodsim.World.new(a, seed)
-        let seen = w.run_script(a, seed, steps)
+        let whole = args[1] == "kills" || args[1] == "flagships"
+        if whole { w.reset(a, seed, bloodsim.Rules { mode: if args[1] == "kills" { bloodsim.KILLS } else { bloodsim.FLAGSHIPS }, warmup: 300 }) }
+        let seen = if whole { w.run_demo(a, steps) } else { w.run_script(a, seed, steps) }
         let bytes = snapshot_of(w)
         if args.len() > 4 { std.sys.Fs.write_atomic(args[4], bytes)? }
         std.sys.Stdio.write_out("${std.enc.hex_32(std.crypto.sha256(bytes))} ${bytes.len()} ${seen}\n")?
@@ -37,7 +40,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
 
 fn arena_of(name: str) -> bloodsim.Arena fails { std.Malformed } {
     let a = bloodsim.Arena.new()
-    if name == "ring" { a.load(bloodsim.sample_arena())? }
+    if name != "open" { a.load(bloodsim.sample_arena())? }
     a
 }
 

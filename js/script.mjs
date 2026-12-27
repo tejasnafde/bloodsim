@@ -34,3 +34,14 @@ export function runScript(sim, plan, steps) {
   }
   return seen;
 }
+
+/** A whole match on the demo pilot. */
+export function runDemo(sim, steps) {
+  let seen = 0;
+  for (let i = 0; i < steps; i++) {
+    sim.demoInputs();
+    sim.step();
+    seen = sim.hashEvents(seen);
+  }
+  return seen;
+}

@@ -1,0 +1,225 @@
+/// Target locks, guided missiles and the flak of the flagships' turrets.
+namespace bloodsim
+
+/// `Shot.kind` value: flies straight, hits one thing.
+pub const LASER: u32 = 0
+/// `Shot.kind` value: turns towards its target.
+pub const MISSILE: u32 = 1
+/// `Shot.kind` value: goes off after a set time or near a ship, and hurts every enemy around it.
+pub const FLAK: u32 = 2
+
+/// Speed of a missile, metres per second.
+pub const MISSILE_SPEED: f32 = 430.0
+/// Steps a missile lives.
+pub const MISSILE_LIFE: u32 = 480
+/// Radians per second that a missile can turn.
+pub const MISSILE_TURN: f32 = 1.45
+/// A lock needs its target nearer than this.
+pub const LOCK_RANGE: f32 = 2000.0
+/// A lock needs its target within this angle of the nose, in radians.
+pub const LOCK_CONE: f32 = 0.32
+/// A dodge roll shakes off missiles nearer than this.
+pub const EVADE_RANGE: f32 = 650.0
+/// Radius of a flak burst.
+pub const FLAK_RADIUS: f32 = 32.0
+
+priv const MISSILE_WAIT: u32 = 42
+priv const FLAK_SPEED: f32 = 560.0
+priv const FLAK_RANGE: f32 = 1150.0
+priv const FLAK_WAIT: f32 = 75.0
+priv const FLAK_SPREAD: f32 = 0.034
+priv const FLAK_DAMAGE: f32 = 9.0
+// An angle that no candidate has.
+priv const NO_ANGLE: f32 = 9.0
+
+/// Can a ship of this team lock and hurt this id now?
+pub fn World.is_target(w: World, a: Arena, team: u32, id: u32) -> bool {
+    if id.to_u64() < SEATS { return w.ships[id.to_u64()].alive == 1 && team_of_id(id) != team }
+    let at = part_at(id)
+    at < MAX_PARTS * 2 && team_of_id(id) != team && w.mode == FLAGSHIPS && part_open(w, a, at)
+}
+
+/// Where a ship or a part is. The id must be one of them.
+priv fn target_pos(w: World, a: Arena, id: u32) -> math.Vec3 {
+    if id.to_u64() < SEATS { w.ships[id.to_u64()].pos } else { a.parts[part_at(id)].pos }
+}
+
+priv fn target_vel(w: World, id: u32) -> math.Vec3 { if id.to_u64() < SEATS { w.ships[id.to_u64()].vel } else { math.Vec3.ZERO } }
+
+/// Where to aim so that a shot of this speed meets a target that holds its course.
+pub fn lead_point(from: math.Vec3, pos: math.Vec3, vel: math.Vec3, speed: f32) -> math.Vec3 {
+    let first = pos.distance(from) / speed
+    pos.add(vel.scale(pos.add(vel.scale(first)).distance(from) / speed))
+}
+
+/// Angle between a direction and a point.
+priv fn angle_to(from: math.Vec3, nose: math.Vec3, p: math.Vec3) -> f32 {
+    let d = p.sub(from)
+    let far = d.length()
+    if far < 1.0 { 0.0 } else { std.f32.acos(clamp(d.dot(nose) / far, -1.0, 1.0)) }
+}
+
+/// Clear view of a target. It stops 30 m short, so the hull under a part does not count.
+priv fn sees(a: Arena, from: math.Vec3, to: math.Vec3) -> bool {
+    let d = to.sub(from)
+    let far = d.length()
+    far < 40.0 || a.clear_sight(from, from.add(d.scale((far - 30.0) / far)))
+}
+
+/// The id at place `n` of all ships and parts.
+priv fn nth_id(n: u64) -> u32 { if n < SEATS { n.to_u32() } else { part_id(((n - SEATS) / MAX_PARTS).to_u32(), ((n - SEATS) % MAX_PARTS).to_u32()) } }
+
+/// Angle from the nose to a target that the pilot may pick, or NO_ANGLE.
+priv fn pick_angle(w: World, a: Arena, s: Ship, team: u32, nose: math.Vec3, id: u32) -> f32 {
+    if !w.is_target(a, team, id) { return NO_ANGLE }
+    let p = target_pos(w, a, id)
+    if p.distance_sq(s.pos) >= 16000000.0 { return NO_ANGLE }
+    let off = angle_to(s.pos, nose, p)
+    if off < 0.9 { off } else { NO_ANGLE }
+}
+
+/// The next target outward from the crosshair after the current one, back to the nearest at the end.
+priv fn next_target(w: World, a: Arena, s: Ship, team: u32, nose: math.Vec3) -> u32 {
+    let now = if s.target == NONE { NO_ANGLE } else { pick_angle(w, a, s, team, nose, s.target) }
+    let first = NONE
+    let first_off = NO_ANGLE
+    let next = NONE
+    let next_off = NO_ANGLE
+    // Ids rise with n, so of two at the same angle the lower id comes first.
+    for n in 0u64..SEATS + MAX_PARTS * 2 {
+        let id = nth_id(n)
+        let off = pick_angle(w, a, s, team, nose, id)
+        if off < first_off { first = id; first_off = off }
+        if now < NO_ANGLE && (off > now || (off == now && id > s.target)) && off < next_off { next = id; next_off = off }
+    }
+    if next != NONE { next } else if first != NONE { first } else { s.target }
+}
+
+/// Picks and keeps a target, and builds up or loses the lock on it.
+priv fn step_lock(mut w: World, a: Arena, mut s: Ship, seat: u64, nose: math.Vec3) {
+    let team = team_of(seat)
+    let before = s.target
+    if before != NONE && (!w.is_target(a, team, before) || target_pos(w, a, before).distance_sq(s.pos) > 20250000.0) { s.target = NONE }
+    if (s.buttons & CYCLE) != 0 && (s.held & CYCLE) == 0 {
+        s.target = next_target(w, a, s, team, nose)
+    } else if s.target == NONE {
+        // Nothing chosen: take the enemy ship nearest the crosshair.
+        let best: f32 = 0.45
+        for other in 0u64..SEATS {
+            let o = w.ships[other]
+            if o.alive == 1 && team_of(other) != team && o.pos.distance_sq(s.pos) <= 6250000.0 {
+                let off = angle_to(s.pos, nose, o.pos)
+                if off < best { best = off; s.target = other.to_u32() }
+            }
+        }
+    }
+    if s.target != before { s.lock = 0.0 }
+    if s.target == NONE { return }
+
+    let p = target_pos(w, a, s.target)
+    let rolling = s.target.to_u64() < SEATS && w.ships[s.target.to_u64()].evade_left > 0
+    let was = s.lock
+    if !rolling && p.distance(s.pos) < LOCK_RANGE && angle_to(s.pos, nose, p) < LOCK_CONE && sees(a, s.pos, p) {
+        s.lock = smaller(1.0, was + 1.0 / class_of(s.class).lock_ticks)
+        if s.lock >= 1.0 && was < 1.0 { emit(mut w, Event { kind: LOCKED, who: seat.to_u32(), other: s.target }) }
+    } else {
+        s.lock = larger(0.0, was - 1.5 * DT)
+    }
+}
+
+/// A dodge roll drops every lock on the ship and shakes off missiles that are already near.
+priv fn break_locks(mut w: World, seat: u64) {
+    let me = seat.to_u32()
+    for i in 0u64..SEATS { if w.ships[i].target == me { w.ships[i].lock = 0.0 } }
+    for i in 0u64..w.shot_count.to_u64() {
+        let near = w.shots[i].pos.distance(w.ships[seat].pos) < EVADE_RANGE
+        if w.shots[i].kind == MISSILE && w.shots[i].target == me && near { w.shots[i].target = NONE }
+    }
+}
+
+/// Turns a missile towards the point where it would meet its target.
+priv fn steer(w: World, a: Arena, mut shot: Shot) {
+    let to = lead_point(shot.pos, target_pos(w, a, shot.target), target_vel(w, shot.target), MISSILE_SPEED).sub(shot.pos).normalize_or_zero()
+    let nose = shot.vel.normalize_or_zero()
+    let angle = std.f32.acos(clamp(nose.dot(to), -1.0, 1.0))
+    let s = std.f32.sin(angle)
+    if angle < 0.0001 || s < 0.0001 { return }
+    let t = smaller(1.0, MISSILE_TURN * DT / angle)
+    let turn = nose.scale(std.f32.sin((1.0 - t) * angle) / s).add(to.scale(std.f32.sin(t * angle) / s))
+    shot.vel = turn.normalize_or_zero().scale(MISSILE_SPEED)
+}
+
+/// Every turret that is ready fires at the nearest enemy that it can see.
+priv fn step_turrets(mut w: World, a: Arena) {
+    for at in 0u64..MAX_PARTS * 2 {
+        let team = at / MAX_PARTS
+        let spec = a.parts[at]
+        if spec.kind == TURRET && w.parts[at].alive == 1 && w.flagships[team].alive == 1 {
+            w.parts[at].wait = tick_down(w.parts[at].wait)
+            if w.parts[at].wait == 0 { w.parts[at].wait = aim_turret(mut w, a, at, spec) }
+        }
+    }
+}
+
+/// Fires one turret if it has a target. Returns the steps until its next turn.
+priv fn aim_turret(mut w: World, a: Arena, at: u64, spec: PartSpec) -> u32 {
+    let team = (at / MAX_PARTS).to_u32()
+    let best = SEATS
+    let best_far = FLAK_RANGE
+    for seat in 0u64..SEATS {
+        let s = w.ships[seat]
+        if s.alive == 1 && team_of(seat) != team && s.protect == 0 {
+            let d = s.pos.sub(spec.pos)
+            let far = d.length()
+            // Not at anything flat along the hull or under it.
+            if far < best_far && d.dot(spec.up) >= far * 0.08 { best = seat; best_far = far }
+        }
+    }
+    if best == SEATS { return 12 }
+    let muzzle = spec.pos.add(spec.up.scale(13.0))
+    let s = w.ships[best]
+    if !sees(a, muzzle, s.pos) || w.shot_count.to_u64() >= MAX_SHOTS { return 18 }
+    let lame = bridge_lost(w, a, at / MAX_PARTS)
+    let wait = FLAK_WAIT * (if lame { 1.8 } else { 1.0 }) * (0.8 + 0.4 * random(mut w))
+    let aim = lead_point(muzzle, s.pos, s.vel, FLAK_SPEED).sub(muzzle)
+    let x = random(mut w) - 0.5
+    let y = random(mut w) - 0.5
+    let z = random(mut w) - 0.5
+    let dir = aim.normalize_or_zero().add(math.Vec3.new(x, y, z).scale(2.0 * FLAK_SPREAD)).normalize_or_zero()
+    add_shot(mut w, Shot {
+        pos: muzzle
+        vel: dir.scale(FLAK_SPEED)
+        owner: part_id(team, (at % MAX_PARTS).to_u32())
+        // A timed fuse: it goes off at the range the gunner expected.
+        life: ((aim.length() / FLAK_SPEED + 0.04) * 60.0).to_u32() + 1
+        damage: FLAK_DAMAGE
+        siege: 1.0
+        kind: FLAK
+        target: best.to_u32()
+    })
+    wait.to_u32() + 1
+}
+
+priv fn bridge_lost(w: World, a: Arena, team: u64) -> bool {
+    for i in team * MAX_PARTS..(team + 1) * MAX_PARTS { if a.parts[i].kind == BRIDGE && w.parts[i].alive == 0 { return true } }
+    false
+}
+
+/// A missile or a flak shell goes off. A missile hurts what it hit, flak every enemy around it.
+/// `direct` is the ship that a missile hit, or `SEATS`.
+priv fn go_off(mut w: World, shot: Shot, at: math.Vec3, direct: u64) {
+    let team = team_of_id(shot.owner)
+    if shot.kind == MISSILE {
+        emit(mut w, Event { kind: EXPLODED, who: shot.id, detail: BLAST_MISSILE, team, pos: at })
+        if direct < SEATS { hurt(mut w, direct, shot.damage, shot.owner, at) }
+        return
+    }
+    emit(mut w, Event { kind: BURST, team, pos: at })
+    for seat in 0u64..SEATS {
+        let s = w.ships[seat]
+        if s.alive == 1 && team_of(seat) != team {
+            let gap = s.pos.distance(at) - class_of(s.class).radius
+            if gap < FLAK_RADIUS { hurt(mut w, seat, shot.damage * (1.0 - 0.5 * larger(0.0, gap / FLAK_RADIUS)), shot.owner, at) }
+        }
+    }
+}

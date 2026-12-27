@@ -42,6 +42,56 @@ pub fn World.run_script(mut w: World, a: Arena, plan: u32, steps: u32) -> u32 {
     seen
 }
 
+/// Points every ship at an enemy, in `FLAGSHIPS` also at generators and turrets, and shoots. It makes
+/// check matches in which everything happens. It is no opponent: it flies into things.
+pub fn World.demo_inputs(mut w: World, a: Arena) {
+    for seat in 0u64..SEATS {
+        let s = w.ships[seat]
+        let team = team_of(seat)
+        let goal = NONE
+        let far = FAR
+        // Seats 0 to 2 of a team hunt ships, the other two go for the flagship when they can.
+        let siege = w.mode == FLAGSHIPS && seat % TEAM_SEATS > 2
+        for n in 0u64..SEATS + MAX_PARTS * 2 {
+            let id = nth_id(n)
+            if (id.to_u64() < SEATS) != siege && w.is_target(a, team, id) {
+                let d = target_pos(w, a, id).distance(s.pos)
+                if d < far { goal = id; far = d }
+            }
+        }
+        let to = if goal == NONE { s.pos.scale(-1.0) } else { lead_point(s.pos, target_pos(w, a, goal), target_vel(w, goal), SHOT_SPEED).sub(s.pos) }
+        let dir = to.normalize_or_zero()
+        // Bend away from what is ahead.
+        let ahead = s.pos.add(s.vel.scale(0.9))
+        let gap = a.distance(ahead)
+        if gap < 60.0 { dir = dir.scale(0.4).add(a.normal(ahead)).normalize_or_zero() }
+        let local = turned(s.rot.conjugate(), dir)
+        let behind = local.z > 0.0
+        let buttons = LAUNCH
+        if !behind && std.f32.abs(local.x) < 0.1 && std.f32.abs(local.y) < 0.1 && far < 1400.0 { buttons = buttons | FIRE }
+        if far > 2500.0 { buttons = buttons | BOOST }
+        if s.hit_age < 20 && (w.tick / 64) % 3 == 0 { buttons = buttons | (if (seat % 2) == 0 { EVADE_LEFT } else { EVADE_RIGHT }) }
+        if w.tick % 240 == seat.to_u32() * 9 { buttons = buttons | CYCLE }
+        let _ = w.set_input(seat, Input {
+            pitch: if behind { 1.0 } else { local.y * 4.0 }
+            yaw: local.x * 4.0
+            throttle: if far < 500.0 { 0.4 } else { 0.8 }
+            buttons
+        })
+    }
+}
+
+/// Runs a match on `demo_inputs`. Returns `World.hash_events` over all of its steps.
+pub fn World.run_demo(mut w: World, a: Arena, steps: u32) -> u32 {
+    let seen: u32 = 0
+    for _ in 0u32..steps {
+        w.demo_inputs(a)
+        w.step(a)
+        seen = w.hash_events(seen)
+    }
+    seen
+}
+
 /// A world for timing: ten ships and `shots` shots that never hit and outlive any benchmark.
 pub fn World.timing_scene(a: Arena, seed: u32, shots: u32) -> World {
     let w = World.new(a, seed)
@@ -50,9 +100,10 @@ pub fn World.timing_scene(a: Arena, seed: u32, shots: u32) -> World {
         w.shots[i] = Shot {
             pos: math.Vec3.new((i % 20).to_f32() * 40.0, 20000.0, (i / 20).to_f32() * 40.0)
             vel: math.Vec3.new(0.0, SHOT_SPEED, 0.0)
-            id: i.to_u32()
+            id: 1000 + i.to_u32()
             owner: (i % SEATS).to_u32()
             life: 65535
+            damage: 1.0
         }
         w.shot_count = i.to_u32() + 1
     }

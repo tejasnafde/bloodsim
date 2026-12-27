@@ -6,7 +6,7 @@ namespace bloodsim_c
 
 /// Version of this function list and of the struct layout behind the pointer.
 @export("bs_abi_version")
-pub fn bs_abi_version() -> u32 { 3 }
+pub fn bs_abi_version() -> u32 { 4 }
 
 /// Bytes in a world.
 @export("bs_world_size")
@@ -38,15 +38,28 @@ pub fn bs_arena_load(mut arena: bloodsim.Arena, data: [u8]) -> u32 {
 @export("bs_arena_distance")
 pub fn bs_arena_distance(arena: bloodsim.Arena, x: f32, y: f32, z: f32) -> f32 { arena.distance(math.Vec3.new(x, y, z)) }
 
-/// Fills a world for a new match. Call it before anything else touches the memory.
+/// Fills a world for a new match. Call it before anything else touches the memory. `mode` is 0 for a
+/// kill limit or 1 for flagships; `duration` and `warmup` are in steps.
 @export("bs_reset")
-pub fn bs_reset(mut world: bloodsim.World, arena: bloodsim.Arena, seed: u32) { world.reset(arena, seed) }
+pub fn bs_reset(mut world: bloodsim.World, arena: bloodsim.Arena, seed: u32, mode: u32, kill_limit: u32, duration: u32, warmup: u32) {
+    world.reset(arena, seed, bloodsim.Rules { mode, kill_limit, duration, warmup })
+}
 
 /// Sets a seat's class and puts it back at its start. Returns 1, or 0 for a bad seat or class.
 @export("bs_set_class")
 pub fn bs_set_class(mut world: bloodsim.World, arena: bloodsim.Arena, seat: u32, class: u32) -> u32 {
     if world.set_class(arena, seat.to_u64(), class) { 1 } else { 0 }
 }
+
+/// Sets the class a seat takes when it next starts. Returns 1, or 0 for a bad seat or class.
+@export("bs_set_next_class")
+pub fn bs_set_next_class(mut world: bloodsim.World, seat: u32, class: u32) -> u32 {
+    if world.set_next_class(seat.to_u64(), class) { 1 } else { 0 }
+}
+
+/// Sets all ten inputs from the simple demo pilot, for checks and benchmarks.
+@export("bs_demo_inputs")
+pub fn bs_demo_inputs(mut world: bloodsim.World, arena: bloodsim.Arena) { world.demo_inputs(arena) }
 
 /// Sets the input a seat flies on until the next call. Returns 1, or 0 for a bad seat.
 @export("bs_set_input")

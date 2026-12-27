@@ -13,6 +13,18 @@ export type Solid = { owner?: 0 | 1 } & (
   | { shape: 'arc'; center: Vec3; ringRadius: number; outer: number; inner?: number; start: number; sweep: number }
 );
 
+/** A large ship that stays where it is. Its hull is the solids with that team as `owner`. */
+export interface Flagship {
+  pos: Vec3;
+  /** For the match adapter, which reports it. The simulation does not use it. */
+  rot?: Quat;
+  hull: number;
+  /** At most 16, in world space. `up` is a unit vector away from the hull; a turret covers that side. */
+  parts: { kind: 'turret' | 'generator' | 'engine' | 'bridge'; pos: Vec3; up: Vec3; radius: number; hull: number;
+    /** For the match adapter: the place in the ship's own space. */
+    localPos?: Vec3 }[];
+}
+
 /** A globe with relief around its pole. (u, v) are metres along the surface from the pole. */
 export interface Ground {
   center: Vec3;
@@ -42,6 +54,8 @@ export interface ArenaSpec {
   spawns: { pos: Vec3; rot: Quat }[];
   /** At most 256. */
   solids?: Solid[];
+  /** One for each team, or none at all. */
+  flagships?: [Flagship, Flagship];
   ground?: Ground;
 }
 

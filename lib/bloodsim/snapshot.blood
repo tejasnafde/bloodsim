@@ -8,20 +8,22 @@ pub const SNAPSHOT_MAGIC: u32 = 0x4d495342
 /// Layout version. It changes whenever the layout or the flight rules change.
 pub const SNAPSHOT_VERSION: u32 = 2
 /// Bytes before the first ship.
-pub const SNAPSHOT_HEADER: u64 = 28
+pub const SNAPSHOT_HEADER: u64 = 60
 /// Bytes for each ship.
-pub const SNAPSHOT_SHIP: u64 = 168
+pub const SNAPSHOT_SHIP: u64 = 192
+/// Bytes for both flagships and all their parts.
+pub const SNAPSHOT_FLAGSHIPS: u64 = 408
 /// Bytes for each live shot.
-pub const SNAPSHOT_SHOT: u64 = 40
+pub const SNAPSHOT_SHOT: u64 = 52
 /// Bytes that always hold a snapshot.
-pub const SNAPSHOT_MAX: u64 = 22188
+pub const SNAPSHOT_MAX: u64 = 29012
 
 // The largest countdown a snapshot may hold.
 priv const COUNTDOWN_MAX: u32 = 65535
 
 /// Bytes that `World.snapshot` writes for this world.
 pub fn World.snapshot_size(w: World) -> u64 {
-    SNAPSHOT_HEADER + SEATS * SNAPSHOT_SHIP + w.shot_count.to_u64() * SNAPSHOT_SHOT
+    SNAPSHOT_HEADER + SEATS * SNAPSHOT_SHIP + SNAPSHOT_FLAGSHIPS + w.shot_count.to_u64() * SNAPSHOT_SHOT
 }
 
 /// Writes the world to `out` and returns the bytes written, or 0 if `out` is too small.
@@ -31,8 +33,10 @@ pub fn World.snapshot(w: World, mut out: [u8]) -> u64 {
     let at: u64 = 0
     put_u32(mut out, mut at, SNAPSHOT_MAGIC)
     put_u32(mut out, mut at, SNAPSHOT_VERSION)
-    for n in [w.rng, w.tick, w.next_shot, w.shot_count, w.arena] { put_u32(mut out, mut at, n) }
+    for n in [w.rng, w.tick, w.next_shot, w.shot_count, w.arena, w.mode, w.kill_limit, w.duration, w.phase, w.time_left, w.score[0], w.score[1], w.winner] { put_u32(mut out, mut at, n) }
     for seat in 0u64..SEATS { put_ship(mut out, mut at, w.ships[seat]) }
+    for f in w.flagships { put_f32(mut out, mut at, f.hull); put_u32(mut out, mut at, f.alive); put_u32(mut out, mut at, f.shielded) }
+    for p in w.parts { put_f32(mut out, mut at, p.hull); put_u32(mut out, mut at, p.alive); put_u32(mut out, mut at, p.wait) }
     for i in 0u64..w.shot_count.to_u64() { put_shot(mut out, mut at, w.shots[i]) }
     at
 }
@@ -44,22 +48,43 @@ pub fn World.restore(mut w: World, data: [u8]) fails { std.Malformed } {
     if word(mut r)? != SNAPSHOT_MAGIC || word(mut r)? != SNAPSHOT_VERSION { fail std.Malformed { at: 0 } }
     let rng = word(mut r)?
     let tick = word(mut r)?
-    let next_shot = word(mut r)?
+    let next_shot = word_to(mut r, 59999)?
     let count = word(mut r)?
     if word(mut r)? != w.arena { fail std.Malformed { at: r.pos() } }
+    let mode = word_to(mut r, FLAGSHIPS)?
+    let kill_limit = word(mut r)?
+    let duration = word(mut r)?
+    let phase = word_to(mut r, ENDED)?
+    let time_left = word(mut r)?
+    let score = [word_to(mut r, 0x7fff_ffff)?, word_to(mut r, 0x7fff_ffff)?]
+    let winner = word(mut r)?
+    if winner != NONE && winner > 1 { fail std.Malformed { at: r.pos() } }
     if count.to_u64() > MAX_SHOTS { fail std.Malformed { at: r.pos() } }
-    if data.len() != SNAPSHOT_HEADER + SEATS * SNAPSHOT_SHIP + count.to_u64() * SNAPSHOT_SHOT { fail std.Malformed { at: data.len() } }
+    if data.len() != SNAPSHOT_HEADER + SEATS * SNAPSHOT_SHIP + SNAPSHOT_FLAGSHIPS + count.to_u64() * SNAPSHOT_SHOT { fail std.Malformed { at: data.len() } }
     // Read it all once to check it, so that a bad one leaves the world alone.
     let first = r
     for _ in 0u64..SEATS { let _ = get_ship(mut r)? }
+    for _ in 0u64..34 { let _ = get_part(mut r)? }
     for _ in 0u64..count.to_u64() { let _ = get_shot(mut r)? }
     r = first
     w.rng = rng
     w.tick = tick
     w.next_shot = next_shot
     w.shot_count = count
+    w.mode = mode
+    w.kill_limit = kill_limit
+    w.duration = duration
+    w.phase = phase
+    w.time_left = time_left
+    w.score = score
+    w.winner = winner
     forget_events(mut w)
     for seat in 0u64..SEATS { w.ships[seat] = get_ship(mut r)? }
+    for i in 0u64..2 {
+        let f = get_part(mut r)?
+        w.flagships[i] = Flagship { hull: f.hull, alive: f.alive, shielded: f.wait & 1 }
+    }
+    for i in 0u64..MAX_PARTS * 2 { w.parts[i] = get_part(mut r)? }
     for i in 0u64..count.to_u64() { w.shots[i] = get_shot(mut r)? }
 }
 
@@ -88,7 +113,9 @@ priv fn put_ship(mut out: [u8], mut at: u64, s: Ship) {
     put_vec3(mut out, mut at, s.vel)
     put_vec3(mut out, mut at, s.rate)
     for x in [s.throttle, s.energy, s.shield, s.hull, s.heat] { put_f32(mut out, mut at, x) }
-    for n in [s.class, s.alive, s.boosting, s.boost_lock, s.overheated, s.shield_wait, s.fire_wait, s.cool_wait, s.evade_left, s.evade_wait, s.evade_right, s.gun, s.respawn, s.kills, s.deaths, s.protect, s.hit_by, s.hit_age] { put_u32(mut out, mut at, n) }
+    for n in [s.class, s.alive, s.boosting, s.boost_lock, s.overheated, s.shield_wait, s.fire_wait, s.cool_wait, s.evade_left, s.evade_wait, s.evade_right, s.gun, s.respawn, s.kills, s.deaths, s.protect, s.hit_by, s.hit_age, s.missiles, s.missile_wait, s.reload, s.target] { put_u32(mut out, mut at, n) }
+    put_f32(mut out, mut at, s.lock)
+    put_u32(mut out, mut at, s.next_class)
     for x in [s.pitch_in, s.yaw_in, s.roll_in, s.throttle_in] { put_f32(mut out, mut at, x) }
     put_u32(mut out, mut at, s.buttons)
     put_u32(mut out, mut at, s.held)
@@ -101,6 +128,9 @@ priv fn put_shot(mut out: [u8], mut at: u64, s: Shot) {
     put_u32(mut out, mut at, s.owner)
     put_u32(mut out, mut at, s.life)
     put_f32(mut out, mut at, s.damage)
+    put_f32(mut out, mut at, s.siege)
+    put_u32(mut out, mut at, s.kind)
+    put_u32(mut out, mut at, s.target)
 }
 
 priv fn word(mut r: std.bytes.Reader) -> u32 fails { std.Malformed } {
@@ -128,10 +158,15 @@ priv fn get_vec3(mut r: std.bytes.Reader, limit: f32) -> math.Vec3 fails { std.M
     math.Vec3.new(x, y, z)
 }
 
-/// The id of a ship, or `NONE`.
+/// A part, or a flagship with its shield flag in the place of `wait`.
+priv fn get_part(mut r: std.bytes.Reader) -> Part fails { std.Malformed } {
+    Part { hull: real(mut r, 0.0, 1.0e6)?, alive: word_to(mut r, 1)?, wait: word_to(mut r, COUNTDOWN_MAX)? }
+}
+
+/// The id of a ship or a part, or `NONE`.
 priv fn get_id(mut r: std.bytes.Reader) -> u32 fails { std.Malformed } {
     let id = word(mut r)?
-    if id != NONE && id.to_u64() >= SEATS { fail std.Malformed { at: r.pos() } }
+    if id != NONE && id.to_u64() >= SEATS && part_at(id) == MAX_PARTS * 2 { fail std.Malformed { at: r.pos() } }
     id
 }
 
@@ -176,6 +211,12 @@ priv fn get_ship(mut r: std.bytes.Reader) -> Ship fails { std.Malformed } {
     s.protect = word_to(mut r, COUNTDOWN_MAX)?
     s.hit_by = get_id(mut r)?
     s.hit_age = word_to(mut r, CREDIT_TICKS)?
+    s.missiles = word_to(mut r, 255)?
+    s.missile_wait = word_to(mut r, COUNTDOWN_MAX)?
+    s.reload = word_to(mut r, COUNTDOWN_MAX)?
+    s.target = get_id(mut r)?
+    s.lock = real(mut r, 0.0, 1.0)?
+    s.next_class = word_to(mut r, BOMBER)?
     s.pitch_in = real(mut r, -1.0, 1.0)?
     s.yaw_in = real(mut r, -1.0, 1.0)?
     s.roll_in = real(mut r, -1.0, 1.0)?
@@ -190,8 +231,12 @@ priv fn get_shot(mut r: std.bytes.Reader) -> Shot fails { std.Malformed } {
     s.pos = get_vec3(mut r, 1.0e9)?
     s.vel = get_vec3(mut r, 1.0e5)?
     s.id = word(mut r)?
-    s.owner = word_to(mut r, SEATS.to_u32() - 1)?
+    s.owner = get_id(mut r)?
+    if s.owner == NONE { fail std.Malformed { at: r.pos() } }
     s.life = word_to(mut r, COUNTDOWN_MAX)?
     s.damage = real(mut r, 0.0, 1.0e6)?
+    s.siege = real(mut r, 0.0, 1000.0)?
+    s.kind = word_to(mut r, FLAK)?
+    s.target = get_id(mut r)?
     s
 }

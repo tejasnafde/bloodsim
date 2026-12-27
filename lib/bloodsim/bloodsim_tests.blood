@@ -34,9 +34,10 @@ fn angle_between(a: math.Quat, b: math.Quat) -> f64 {
 test "the struct sizes match the documented layout" {
     assert std.mem.size_of<Ship>() == SNAPSHOT_SHIP
     assert std.mem.size_of<Shot>() == SNAPSHOT_SHOT
-    assert std.mem.size_of<World>() == 28 + SEATS * SNAPSHOT_SHIP + MAX_SHOTS * SNAPSHOT_SHOT + MAX_EVENTS * 48
-    assert SNAPSHOT_MAX == SNAPSHOT_HEADER + SEATS * SNAPSHOT_SHIP + MAX_SHOTS * SNAPSHOT_SHOT
-    assert NET_MAX == NET_HEADER + SEATS * NET_SHIP + MAX_SHOTS * NET_SHOT
+    assert 6 * 4 + 32 * std.mem.size_of<Part>() == SNAPSHOT_FLAGSHIPS
+    assert std.mem.size_of<World>() == 60 + SEATS * SNAPSHOT_SHIP + SNAPSHOT_FLAGSHIPS + MAX_SHOTS * SNAPSHOT_SHOT + MAX_EVENTS * 48
+    assert SNAPSHOT_MAX == SNAPSHOT_HEADER + SEATS * SNAPSHOT_SHIP + SNAPSHOT_FLAGSHIPS + MAX_SHOTS * SNAPSHOT_SHOT
+    assert NET_MAX == NET_HEADER + SEATS * NET_SHIP + NET_FLAGSHIPS + MAX_SHOTS * NET_SHOT
 }
 
 test "the same seed and inputs give the same bytes" {
@@ -88,7 +89,7 @@ test "a bad snapshot fails and changes nothing" {
     let cases: Vec<Vec<u8>> = Vec.new()
     cases.push(good[0..good.len() - 1].to_vec())
     cases.push(Vec.new())
-    for (at, x) in [(0u64, 0u32), (4, 9), (20, 513), (24, 5), (28, 0x7fc0_0000), (SNAPSHOT_HEADER + 18 * 4, 3)] {
+    for (at, x) in [(0u64, 0u32), (4, 9), (20, 513), (24, 5), (40, 3), (60, 0x7fc0_0000), (SNAPSHOT_HEADER + 18 * 4, 3)] {
         let bad = good.clone()
         bad.put_u32_le(at, x)
         cases.push(move bad)
@@ -280,7 +281,7 @@ test "bad arena data fails and leaves an open arena" {
     // Cut short, wrong magic, too many solids, an edge inside out, a shape that does not exist.
     let cases: Vec<Vec<u8>> = Vec.new()
     cases.push(good[0..good.len() - 4].to_vec())
-    for (at, x) in [(0u64, 0u32), (8, 257), (20, 0), (24 + 280, 9), (24 + 280 + 8, 0x7fc0_0000)] {
+    for (at, x) in [(0u64, 0u32), (8, 257), (24, 0), (28 + 280, 9), (28 + 280 + 8, 0x7fc0_0000)] {
         let bad = good.clone()
         bad.put_u32_le(at, x)
         cases.push(move bad)
@@ -483,21 +484,26 @@ test "bad seats, classes and numbers are refused or cleaned" {
 }
 
 test "a network frame comes back within its stated error" {
-    let space = Arena.new()
+    let space = ring()?
     let a = World.new(space, 21)
+    a.reset(space, 21, Rules { mode: FLAGSHIPS })
     let _ = a.set_class(space, 2, BOMBER)
     let _ = a.set_class(space, 7, INTERCEPTOR)
     for _ in 0u64..20 {
-        let _ = a.run_script(space, 7, 97)
+        let _ = a.run_demo(space, 397)
         let b = World.new(space, 0)
         b.net_decode(frame_of(a))?
         assert b.tick == a.tick && b.shot_count == a.shot_count
+        assert b.phase == a.phase && b.time_left == a.time_left && b.score == a.score && b.winner == a.winner
+        for i in 0u64..32 { assert b.parts[i].alive == a.parts[i].alive && std.f32.abs(b.parts[i].hull - a.parts[i].hull) < 1.0 }
+        for i in 0u64..2 { assert b.flagships[i].alive == a.flagships[i].alive && b.flagships[i].shielded == a.flagships[i].shielded && std.f32.abs(b.flagships[i].hull - a.flagships[i].hull) < 1.0 }
         for i in 0u64..SEATS {
             let x = a.ships[i]
             let y = b.ships[i]
             let class = class_of(x.class)
             assert y.class == x.class && y.alive == x.alive && y.boosting == x.boosting && y.overheated == x.overheated
-            assert y.kills == x.kills && y.deaths == x.deaths
+            assert y.kills == x.kills && y.deaths == x.deaths && y.missiles == x.missiles && y.target == x.target
+            assert std.f32.abs(y.lock - x.lock) <= 1.0 / 255.0 && (y.lock == 1.0) == (x.lock == 1.0)
             for d in [y.pos.x - x.pos.x, y.pos.y - x.pos.y, y.pos.z - x.pos.z] { assert std.f32.abs(d) <= 1.0 / 256.0 }
             for d in [y.vel.x - x.vel.x, y.vel.y - x.vel.y, y.vel.z - x.vel.z] { assert std.f32.abs(d) <= 1.0 / 16.0 }
             assert angle_between(x.rot, y.rot) <= 0.005
@@ -507,7 +513,7 @@ test "a network frame comes back within its stated error" {
         for i in 0u64..a.shot_count.to_u64() {
             let x = a.shots[i]
             let y = b.shots[i]
-            assert y.id == (x.id & 0xffff) && y.owner == x.owner && y.life == x.life
+            assert y.id == (x.id & 0xffff) && y.owner == x.owner && y.life == x.life && y.kind == x.kind && y.target == x.target && y.damage == x.damage && y.siege == x.siege
             assert x.pos.distance(y.pos) <= 0.007 && x.vel.distance(y.vel) <= 0.11
         }
     }
@@ -535,7 +541,7 @@ test "a bad network frame fails and changes nothing" {
     let cases: Vec<Vec<u8>> = Vec.new()
     cases.push(good[0..5].to_vec())
     cases.push(good[0..good.len() - 1].to_vec())
-    for (at, x) in [(0u64, 1u8), (1, 9), (7, 9), (NET_HEADER, 0xff), (NET_HEADER + SEATS * NET_SHIP + 2, 10)] {
+    for (at, x) in [(0u64, 1u8), (1, 9), (6, 3), (15, 9), (NET_HEADER, 0xff), (NET_HEADER + 29, 10), (NET_HEADER + SEATS * NET_SHIP + NET_FLAGSHIPS + 2, 10)] {
         let bad = good.clone()
         bad[at] = x
         cases.push(move bad)
@@ -558,9 +564,198 @@ test "a decoded world can be stepped and saved" {
     c.restore(bytes_of(b))?
 }
 
+test "a missile needs a full lock, homes in, and is restocked slowly" {
+    let space = Arena.new()
+    let w = duel()
+    w.ships[0].pos = math.Vec3.new(0.0, 0.0, 700.0)
+    let hold = Input { buttons: LAUNCH }
+    let _ = w.set_input(0, hold)
+    let _ = w.set_input(5, Input { yaw: 0.25 })
+    fly_for(mut w, space, 30)
+    assert w.next_shot == 0 && w.ships[0].target == 5
+    let locks: u64 = 0
+    for _ in 0u64..60 { w.step(space); locks = locks + count_of(w, LOCKED) }
+    assert locks >= 1 && w.next_shot == 1 && w.shots[0].kind == MISSILE && w.shots[0].target == 5
+    assert w.ships[0].missiles == 3 && w.ships[0].lock < 0.8
+    let _ = w.set_input(0, Input {})
+    fly_for(mut w, space, 240)
+    assert w.ships[5].hull < class_of(FIGHTER).hull || w.ships[5].shield < class_of(FIGHTER).shield
+    fly_for(mut w, space, 900)
+    assert w.ships[0].missiles == 4
+}
+
+test "a dodge roll shakes off a near missile and clears the lock" {
+    let space = Arena.new()
+    let w = duel()
+    w.shots[0] = Shot { pos: math.Vec3.new(0.0, 0.0, 200.0), vel: math.Vec3.new(0.0, 0.0, -MISSILE_SPEED), owner: 0, life: 300, damage: 70.0, kind: MISSILE, target: 5 }
+    w.shot_count = 1
+    w.ships[0].target = 5
+    w.ships[0].lock = 1.0
+    let _ = w.set_input(5, Input { buttons: EVADE_LEFT })
+    w.step(space)
+    assert w.shots[0].target == NONE && w.ships[0].lock < 0.1
+}
+
+test "cycle walks outward through the targets and starts again" {
+    let space = Arena.new()
+    let w = duel()
+    w.ships[6].alive = 1
+    w.ships[6].pos = math.Vec3.new(120.0, 0.0, -300.0)
+    w.step(space)
+    assert w.ships[0].target == 5
+    let _ = w.set_input(0, Input { buttons: CYCLE })
+    fly_for(mut w, space, 5)
+    assert w.ships[0].target == 6
+    let _ = w.set_input(0, Input {})
+    w.step(space)
+    let _ = w.set_input(0, Input { buttons: CYCLE })
+    w.step(space)
+    assert w.ships[0].target == 5
+}
+
+test "flak hurts every enemy near it and no friend" {
+    let w = duel()
+    w.ships[6].alive = 1
+    w.ships[6].protect = 0
+    w.ships[6].pos = math.Vec3.new(30.0, 0.0, 0.0)
+    w.ships[0].pos = math.Vec3.new(-20.0, 0.0, 0.0)
+    go_off(mut w, Shot { owner: part_id(0, 3), kind: FLAK, damage: 9.0 }, math.Vec3.ZERO, SEATS)
+    let full = class_of(FIGHTER).shield
+    assert w.ships[5].shield < full && w.ships[6].shield < full && w.ships[6].shield > w.ships[5].shield
+    assert w.ships[0].shield == full && count_of(w, BURST) == 1
+}
+
+/// A battle in the ring arena with all ships out of play.
+fn siege(a: Arena, mode: u32) -> World {
+    let w = World.new(a, 3)
+    w.reset(a, 3, Rules { mode })
+    for seat in 0u64..SEATS {
+        w.ships[seat].alive = 0
+        w.ships[seat].respawn = 60000
+    }
+    w
+}
+
+/// Drops a laser shot of team 0 onto a point from 60 m away, on the side of `up`.
+fn strike(mut w: World, a: Arena, at: math.Vec3, up: f32, damage: f32) {
+    w.shots[0] = Shot { pos: at.add(math.Vec3.new(0.0, up * 60.0, 0.0)), vel: math.Vec3.new(0.0, -up * SHOT_SPEED, 0.0), owner: 0, life: 60, damage }
+    w.shot_count = 1
+    fly_for(mut w, a, 8)
+}
+
+test "a flagship is safe until its last generator falls, and its loss ends the match" {
+    let a = ring()?
+    let w = siege(a, FLAGSHIPS)
+    let deck = math.Vec3.new(200.0, 48.0, 2100.0)
+    strike(mut w, a, deck, 1.0, 5000.0)
+    assert w.flagships[1].hull == 9000.0
+    for i in 0u64..3 {
+        assert w.flagships[1].shielded == 1 && a.parts[16 + i].kind == GENERATOR
+        // The third hangs under the hull.
+        strike(mut w, a, a.parts[16 + i].pos, if i < 2 { 1.0 } else { -1.0 }, 100000.0)
+        assert w.parts[16 + i].alive == 0
+    }
+    assert w.flagships[1].shielded == 0 && w.score == [120, 0]
+    strike(mut w, a, deck, 1.0, 100.0)
+    assert w.flagships[1].hull == 8900.0 && w.phase == BATTLE
+    strike(mut w, a, deck, 1.0, 1000000.0)
+    assert w.flagships[1].alive == 0 && w.phase == ENDED && w.winner == 0
+}
+
+test "nothing hurts a flagship in a match for kills" {
+    let a = ring()?
+    let w = siege(a, KILLS)
+    strike(mut w, a, a.parts[16].pos, 1.0, 1000000.0)
+    strike(mut w, a, math.Vec3.new(200.0, 48.0, 2100.0), 1.0, 1000000.0)
+    assert w.flagships[1].hull == 9000.0 && w.parts[16].hull == 2000.0 && w.score == [0, 0]
+}
+
+test "turrets fire at an enemy that comes near, never at a friend" {
+    let a = ring()?
+    let w = siege(a, KILLS)
+    for seat in [0u64, 5] {
+        w.ships[seat].alive = 1
+        w.ships[seat].protect = 0
+        w.ships[seat].pos = math.Vec3.new(seat.to_f32() * 60.0, 300.0, 2700.0)
+    }
+    let shells: u64 = 0
+    for _ in 0u64..300 {
+        w.step(a)
+        for i in 0u64..w.event_count.to_u64() {
+            let e = w.events[i]
+            if e.kind == FIRED && e.detail == FLAK { shells = shells + 1; assert e.team == 1 }
+            if e.kind == HIT { assert e.who == 0 }
+        }
+    }
+    assert shells > 5
+}
+
+test "a match warms up, is fought and ends" {
+    let space = Arena.new()
+    let w = World.new(space, 1)
+    w.reset(space, 1, Rules { warmup: 60, duration: 120, kill_limit: 2 })
+    let _ = w.set_input(0, Input { throttle: 1.0, buttons: FIRE })
+    let start = w.ships[0].pos
+    fly_for(mut w, space, 59)
+    assert w.phase == WARMUP && w.ships[0].pos == start && w.next_shot == 0
+    w.step(space)
+    assert w.phase == BATTLE && w.time_left == 120 && count_of(w, PHASE_BEGAN) == 1 && count_of(w, SPAWNED) == 10
+    let timed = w.clone()
+    fly_for(mut timed, space, 120)
+    assert timed.phase == ENDED && timed.winner == NONE
+    // Two kills win at once.
+    for seat in [5u64, 6] { w.ships[seat].protect = 0; hurt(mut w, seat, 1000.0, 0, math.Vec3.ZERO) }
+    assert w.score == [2, 0]
+    w.step(space)
+    assert w.phase == ENDED && w.winner == 0 && w.time_left == ENDED_TICKS
+    // Nobody comes back after the end.
+    fly_for(mut w, space, 400)
+    assert w.ships[5].alive == 0
+}
+
+test "a new class waits for the next start" {
+    let space = Arena.new()
+    let w = duel()
+    assert w.set_next_class(5, BOMBER) && !w.set_next_class(5, 3) && !w.set_next_class(10, 0)
+    assert w.ships[5].class == FIGHTER
+    hurt(mut w, 5, 1000.0, 0, math.Vec3.ZERO)
+    fly_for(mut w, space, RESPAWN_TICKS)
+    assert w.ships[5].class == BOMBER && w.ships[5].missiles == 8
+}
+
+test "whole matches run to their end with everything in them" {
+    let a = ring()?
+    let seen: [u64; 12] = [0; 12]
+    let kinds: [u64; 3] = [0; 3]
+    for mode in [KILLS, FLAGSHIPS] {
+        let w = World.new(a, 3)
+        w.reset(a, 3, Rules { mode, warmup: 300 })
+        while w.phase != ENDED && w.tick < 40000 {
+            w.demo_inputs(a)
+            w.step(a)
+            assert w.events_lost == 0
+            for i in 0u64..w.event_count.to_u64() {
+                let e = w.events[i]
+                seen[e.kind.to_u64()] = seen[e.kind.to_u64()] + 1
+                if e.kind == FIRED { kinds[e.detail.to_u64()] = kinds[e.detail.to_u64()] + 1 }
+            }
+            if w.tick % 500 == 0 {
+                let copy = World.new(a, 0)
+                copy.restore(bytes_of(w))?
+                for s in w.ships { assert s.pos.is_finite() && s.pos.length() < 6200.0 }
+            }
+        }
+        assert w.phase == ENDED
+        assert w.score[0] > 0 && w.score[1] > 0
+    }
+    // Between them they had every kind of event and of shot.
+    for n in 1u64..12 { assert seen[n] > 0 }
+    for n in kinds { assert n > 0 }
+}
+
 test "every target reaches the same hash" {
     // Change these only together with SNAPSHOT_VERSION: a new hash means old peers disagree.
-    for (a, want) in [(Arena.new(), "eb38b0866d2d4a2ea1a99bffadfe5979c94e506a4174dcd34ad23f2f5d613bdc"), (ring()?, "dbf89fdf5b1529349041b7a163876e1159dbad241cf8d2523373942a2c460f72")] {
+    for (a, want) in [(Arena.new(), "ed9a113a38d772caedbc9f7c2fea1b99055653e5951afb1e6f767b35c92c7a61"), (ring()?, "d1bfa6616239d578ae039867bd45fc7317507a6fa5c8f6899a9a5adb4d387e19")] {
         let w = World.new(a, 7)
         let _ = w.run_script(a, 7, 600)
         assert std.enc.hex_32(std.crypto.sha256(bytes_of(w))) == want

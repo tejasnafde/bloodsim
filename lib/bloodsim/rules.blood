@@ -1,0 +1,71 @@
+/// The match around the fight: warm-up, battle, end, score and winner.
+namespace bloodsim
+
+/// `Rules.mode` value: the first team to `Rules.kill_limit` kills wins. Flagships cannot be hurt.
+pub const KILLS: u32 = 0
+/// `Rules.mode` value: destroy the other team's flagship. When time runs out, the score decides.
+pub const FLAGSHIPS: u32 = 1
+
+/// `World.phase` value: ships are held at their start positions.
+pub const WARMUP: u32 = 0
+/// `World.phase` value: the match is on.
+pub const BATTLE: u32 = 1
+/// `World.phase` value: it is decided. Ships still fly, but nothing fires, hurts or returns.
+pub const ENDED: u32 = 2
+
+/// Steps that the clock runs on after the end.
+pub const ENDED_TICKS: u32 = 720
+
+/// Score for a ship in `FLAGSHIPS`. In `KILLS` a ship is 1 point.
+pub const POINTS_SHIP: u32 = 10
+/// Score for a turret.
+pub const POINTS_TURRET: u32 = 5
+/// Score for a generator or an engine.
+pub const POINTS_MACHINE: u32 = 40
+/// Score for a bridge.
+pub const POINTS_BRIDGE: u32 = 60
+
+/// How a match is played. It becomes part of the world, so a snapshot carries it.
+@derive(Copy)
+pub struct Rules {
+    /// `KILLS` or `FLAGSHIPS`.
+    pub mode: u32 = 0
+    /// Kills that win in `KILLS`.
+    pub kill_limit: u32 = 30
+    /// Steps the battle lasts at most.
+    pub duration: u32 = 36000
+    /// Steps of warm-up. 0 starts with the battle.
+    pub warmup: u32 = 0
+}
+
+priv fn begin_phase(mut w: World, phase: u32, ticks: u32) {
+    w.phase = phase
+    w.time_left = ticks
+    emit(mut w, Event { kind: PHASE_BEGAN, detail: phase })
+}
+
+priv fn finish(mut w: World, winner: u32) {
+    w.winner = winner
+    begin_phase(mut w, ENDED, ENDED_TICKS)
+}
+
+/// The team that is ahead, or `NONE` for a draw.
+priv fn leader(w: World) -> u32 { if w.score[0] == w.score[1] { NONE } else if w.score[0] > w.score[1] { 0 } else { 1 } }
+
+/// Runs the clock and looks for the end of the match.
+priv fn step_phase(mut w: World, a: Arena) {
+    w.time_left = tick_down(w.time_left)
+    if w.phase == WARMUP && w.time_left == 0 {
+        begin_phase(mut w, BATTLE, w.duration)
+        for seat in 0u64..SEATS { launch(mut w, a, seat) }
+        return
+    }
+    if w.phase != BATTLE { return }
+    if w.mode == FLAGSHIPS && a.flagship_count > 0 {
+        let first = w.flagships[0].alive == 0
+        let second = w.flagships[1].alive == 0
+        if first || second { return finish(mut w, if first && second { NONE } else if first { 1 } else { 0 }) }
+    }
+    if w.mode == KILLS && (w.score[0] >= w.kill_limit || w.score[1] >= w.kill_limit) { return finish(mut w, leader(w)) }
+    if w.time_left == 0 { finish(mut w, leader(w)) }
+}

@@ -33,6 +33,30 @@ const HULL = [
 ];
 const SLOTS = [[0, -6, -40], [-34, 8, -76], [-34, 8, -4], [-66, -12, -104], [-66, -12, 24]];
 
+const part = (kind, radius, hull) => (pos, up) => ({ kind, pos, up, radius, hull });
+const turret = part('turret', 10, 160);
+const generator = part('generator', 25, 2000);
+const drive = part('engine', 30, 700);
+/** In the ship's own space. Ids in the simulation follow this order. */
+export const FLAGSHIP_PARTS = [
+  generator([-180, 14, 210], [0, 1, 0]),
+  generator([180, 14, 210], [0, 1, 0]),
+  generator([0, -74, 150], [0, -1, 0]),
+  turret([0, 53, -230], [0, 1, 0]),
+  turret([0, -53, -230], [0, -1, 0]),
+  turret([-72, 77, -40], [0, 1, 0]),
+  turret([72, 77, -40], [0, 1, 0]),
+  turret([-72, -77, -40], [0, -1, 0]),
+  turret([72, -77, -40], [0, -1, 0]),
+  turret([-68, 67, 290], [0, 1, 0]),
+  turret([68, 67, 290], [0, 1, 0]),
+  drive([-62, 0, 392], [0, 0, 1]),
+  drive([0, 0, 392], [0, 0, 1]),
+  drive([62, 0, 392], [0, 0, 1]),
+  part('bridge', 18, 600)([0, 172, 130], [0, 0, -1]),
+];
+export const FLAGSHIP_HULL = 9000;
+
 const RING = 1400;
 const arc = (from, to, outer, inner = 0) => ({ shape: 'arc', center: [0, 0, 0], ringRadius: RING, outer, inner, start: from * DEG, sweep: (to - from) * DEG });
 const spoke = (deg, from, to) => {
@@ -106,6 +130,12 @@ export const RING_ARENA = {
     rot: lookAlong(rotate(f.rot, [f.launchSide, 0, 0])),
   }))),
   solids: [...FLAGSHIPS.flatMap((f, owner) => HULL.map((part) => ({ ...place(f, part), owner }))), ...STATION, ...asteroids()],
+  flagships: FLAGSHIPS.map((f) => ({
+    pos: f.pos,
+    rot: f.rot,
+    hull: FLAGSHIP_HULL,
+    parts: FLAGSHIP_PARTS.map((p) => ({ ...p, localPos: p.pos, pos: place(f, p.pos), up: rotate(f.rot, p.up) })),
+  })),
   ground: {
     center: MOON,
     radius: 20000,

@@ -5,7 +5,7 @@ namespace bloodsim
 /// First word of arena data: "BSAR" when read as bytes.
 pub const ARENA_MAGIC: u32 = 0x52415342
 /// Layout version of arena data.
-pub const ARENA_VERSION: u32 = 1
+pub const ARENA_VERSION: u32 = 2
 /// Most solid shapes in an arena.
 pub const MAX_SOLIDS: u64 = 256
 /// `Solid.owner` of a shape that belongs to no flagship.
@@ -38,12 +38,18 @@ pub struct Arena {
     pub hash: u32 = 0
     /// How many entries of `solids` are in use.
     pub solid_count: u32 = 0
+    /// 2, or 0 for an arena without flagships.
+    pub flagship_count: u32 = 0
     /// Distance from the origin at which ships start to be turned back.
     pub soft_edge: f32 = 5400.0
     /// Distance from the origin at which the turn back is at full strength.
     pub hard_edge: f32 = 6000.0
     /// One start for each seat.
     pub spawns: [Spawn; 10]
+    /// One flagship for each team.
+    pub flagships: [FlagshipSpec; 2]
+    /// 16 parts for each flagship, then unused entries.
+    pub parts: [PartSpec; 32]
     /// Curved ground, if there is any.
     pub ground: Ground
     /// Solid shapes, then unused entries.
@@ -55,7 +61,7 @@ pub struct Arena {
 
 /// An open arena: nothing solid, two lines of five that face each other 900 m apart.
 pub fn Arena.new() -> Arena {
-    let a = Arena { spawns: [Spawn {}; 10], ground: Ground.none(), solids: [Solid {}; 256], starts: [0; 32769], entries: [0; 16384] }
+    let a = Arena { spawns: [Spawn {}; 10], flagships: [FlagshipSpec {}; 2], parts: [PartSpec {}; 32], ground: Ground.none(), solids: [Solid {}; 256], starts: [0; 32769], entries: [0; 16384] }
     a.clear()
     a
 }
@@ -64,6 +70,9 @@ pub fn Arena.new() -> Arena {
 pub fn Arena.clear(mut a: Arena) {
     a.hash = 0
     a.solid_count = 0
+    a.flagship_count = 0
+    a.flagships = [FlagshipSpec {}; 2]
+    a.parts = [PartSpec {}; 32]
     a.soft_edge = 5400.0
     a.hard_edge = 6000.0
     a.ground = Ground.none()
@@ -89,6 +98,7 @@ pub fn Arena.load(mut a: Arena, data: [u8]) fails { std.Malformed } {
     if word(mut r)? != ARENA_MAGIC || word(mut r)? != ARENA_VERSION { fail std.Malformed { at: 0 } }
     let solids = word_to(mut r, MAX_SOLIDS.to_u32())?
     let has_ground = word_to(mut r, 1)?
+    let has_flagships = word_to(mut r, 1)?
     a.soft_edge = real(mut r, 1.0, FAR)?
     a.hard_edge = real(mut r, a.soft_edge + 1.0, FAR)?
     for seat in 0u64..SEATS {
@@ -97,6 +107,11 @@ pub fn Arena.load(mut a: Arena, data: [u8]) fails { std.Malformed } {
     }
     for i in 0u64..solids.to_u64() { a.solids[i] = get_solid(mut r)? }
     a.solid_count = solids
+    if has_flagships == 1 {
+        get_flagship(mut r, mut a, 0)?
+        get_flagship(mut r, mut a, 1)?
+        a.flagship_count = 2
+    }
     if has_ground == 1 { a.ground = get_ground(mut r)? }
     if r.pos() != data.len() { fail std.Malformed { at: r.pos() } }
     if !a.build_grid() { fail std.Malformed { at: data.len() } }
