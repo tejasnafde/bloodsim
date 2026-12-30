@@ -1,6 +1,6 @@
 # Working on bloodsim
 
-Read `README.md` first for the API and the byte layouts.
+Read `README.md` first for the API, and `docs/formats.md` for the byte layouts. `docs/match-adapter.md` covers `js/sim.mjs`.
 
 ## Commands
 
@@ -41,7 +41,7 @@ To add a rule: change the step, emit an `Event` if a player should notice it, pu
 
 - **Keep it deterministic.** No clock, no system maths functions, no `std.f32.min` or `max` in the simulation (use `clamp`), no iteration over hash maps. Random numbers come only from `random(mut w)`, and the order of its calls is part of the format.
 - **Any change to the flight rules changes the pinned hash.** Raise `SNAPSHOT_VERSION`, then update the hash in `bloodsim_tests.blood`. If the hash changed and you did not mean it to, you broke something.
-- **A new `Ship`, `Shot` or `World` field** must also go into `put_ship`/`get_ship` (or the shot pair), the size constants, the field lists in `js/bloodsim.mjs`, and the tables in the README. Keep fields four bytes wide so there is no padding. Raise `bs_abi_version` and `ABI_VERSION` too.
+- **A new `Ship`, `Shot` or `World` field** must also go into `put_ship`/`get_ship` (or the shot pair), the size constants, the field lists in `js/bloodsim.mjs`, and the tables in `docs/formats.md`. Keep fields four bytes wide so there is no padding. Raise `bs_abi_version` and `ABI_VERSION` too.
 - **The sample arena is generated.** Edit `js/ring-arena.mjs`, run `node js/write-sample.mjs`, then update the pinned hash.
 - **`script_input` exists twice**, in `lib/bloodsim/script.blood` and `js/script.mjs`. Change both.
 - **The class numbers exist twice**: `classes.blood` and `FULL` in `js/sim.mjs`.

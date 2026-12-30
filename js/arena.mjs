@@ -1,5 +1,5 @@
 // Turns a plain description of a static world into the bytes that `Arena.load` reads.
-// Types are in arena.d.mts. The byte layout is in README.md.
+// Types are in arena.d.mts. The byte layout is in docs/formats.md.
 
 const MAGIC = 0x52415342;
 const VERSION = 2;

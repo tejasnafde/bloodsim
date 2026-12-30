@@ -1,5 +1,5 @@
 // A thin wrapper over out/bloodsim.wasm. No dependencies; runs in Node and in browsers.
-// Types are in bloodsim.d.mts. The memory layout is in README.md.
+// Types are in bloodsim.d.mts. The memory layout is in docs/formats.md.
 
 const ABI_VERSION = 4;
 

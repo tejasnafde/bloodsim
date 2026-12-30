@@ -89,8 +89,8 @@ pub fn Arena.clear(mut a: Arena) {
     }
 }
 
-/// Fills the arena from the bytes that `encodeArena` in `js/arena.mjs` writes. The layout is in the
-/// README. Data that makes no sense fails, and then this is an open arena.
+/// Fills the arena from the bytes that `encodeArena` in `js/arena.mjs` writes. The layout is in
+/// `docs/formats.md`. Data that makes no sense fails, and then this is an open arena.
 pub fn Arena.load(mut a: Arena, data: [u8]) fails { std.Malformed } {
     a.clear()
     errdefer a.clear()
