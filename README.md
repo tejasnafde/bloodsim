@@ -58,7 +58,7 @@ The wrapper has no dependencies, and types are in `js/bloodsim.d.mts`. The modul
 Add the library to your `package.blood`, then run `blood pkg lock`:
 
 ```blood
-deps: [Dep { name: "bloodsim", source: .Git { url: "https://github.com/tejasnafde/bloodsim.git", rev: "FULL_COMMIT_SHA", path: "lib/bloodsim" } }]
+deps: [Dep { name: "bloodsim", source: .Git { url: "https://github.com/tejasnafde/bloodsim.git", tag: "v0.2.0", path: "lib/bloodsim" } }]
 ```
 
 ```blood
