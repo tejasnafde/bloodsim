@@ -1,0 +1,31 @@
+name: Bug report
+description: Something does not work as the README says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Steps to repeat it, with the full error text. Leave out anything private.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Ubuntu 24.04 x64, or Node 24 or a browser for WebAssembly
+    validations:
+      required: true
+  - type: input
+    id: blood
+    attributes:
+      label: Blood version
+      description: What `blood --version` prints. Only 0.0.23 is supported.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release or commit of bloodsim
+    validations:
+      required: true

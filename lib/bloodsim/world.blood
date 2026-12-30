@@ -65,7 +65,7 @@ pub struct Input {
     pub buttons: u32 = 0
 }
 
-/// One ship: 48 four-byte fields with no padding. README.md lists the offsets.
+/// One ship: 48 four-byte fields with no padding. docs/formats.md lists the offsets.
 @repr(C)
 @derive(Copy)
 pub struct Ship {

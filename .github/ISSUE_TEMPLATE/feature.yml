@@ -1,0 +1,24 @@
+name: Feature request
+description: Something bloodsim should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do, and what is missing?
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Ubuntu 24.04 x64, or Node 24 or a browser for WebAssembly
+    validations:
+      required: true
+  - type: input
+    id: blood
+    attributes:
+      label: Blood version
+      description: What `blood --version` prints.
+    validations:
+      required: true
